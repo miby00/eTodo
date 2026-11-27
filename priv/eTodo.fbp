@@ -521,13 +521,26 @@
             <property name="bitmap"></property>
             <property name="checked">1</property>
             <property name="enabled">1</property>
-            <property name="help">Show or hide the task details below the task list.</property>
+            <property name="help">Show or hide the task details.</property>
             <property name="id">wxID_ANY</property>
             <property name="kind">wxITEM_CHECK</property>
             <property name="label">Show task details</property>
             <property name="name">toggleDetailsMenuItem</property>
             <property name="permission">none</property>
             <property name="shortcut">Ctrl+D</property>
+            <property name="unchecked_bitmap"></property>
+          </object>
+          <object class="wxMenuItem" expanded="false">
+            <property name="bitmap"></property>
+            <property name="checked">0</property>
+            <property name="enabled">1</property>
+            <property name="help">Place task details to the right of the task list instead of below it.</property>
+            <property name="id">wxID_ANY</property>
+            <property name="kind">wxITEM_CHECK</property>
+            <property name="label">Show task details on right</property>
+            <property name="name">detailsOnRightMenuItem</property>
+            <property name="permission">none</property>
+            <property name="shortcut">Ctrl+Shift+E</property>
             <property name="unchecked_bitmap"></property>
           </object>
           <object class="wxMenuItem" expanded="false">

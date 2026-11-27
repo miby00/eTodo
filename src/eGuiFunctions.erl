@@ -25,6 +25,9 @@
          clearAndInitiate/2,
          clearMsgCounter/1,
          showTaskDetails/2,
+         setTaskDetailsPosition/2,
+         taskDetailsState/1,
+         taskDetailsPreference/2,
          msgKindShown/2,
          reloadStaleMessages/1,
          clearNotificationTimer/1,
@@ -184,7 +187,73 @@ msgKindShown(Kind, State) ->
         false -> State
     end.
 
-%% Hiding the details gives the task list the whole height.
+%% splitterMain previously stored a splitter position; keep old values visible.
+taskDetailsState(hidden)       -> {false, false};
+taskDetailsState(hidden_right) -> {false, true};
+taskDetailsState(right)        -> {true, true};
+taskDetailsState(_)            -> {true, false}.
+
+taskDetailsPreference(true, false)  -> shown;
+taskDetailsPreference(false, false) -> hidden;
+taskDetailsPreference(true, true)   -> right;
+taskDetailsPreference(false, true)  -> hidden_right.
+
+setTaskDetailsPosition(Right, Frame) ->
+    Parent = obj("taskSplitPanel", Frame),
+    EditPanel = obj("taskEditPanel", Frame),
+    TextPanel = obj("taskTextPanel", Frame),
+    %% The list scrolls horizontally; its columns must not push the editor out.
+    wxWindow:setMinSize(obj("mainTaskList", Frame), {100, -1}),
+    MainSizer = wxWindow:getSizer(Parent),
+    EditSizer = wxWindow:getSizer(EditPanel),
+    TextSizer = wxWindow:getSizer(TextPanel),
+    {MainOrient, DetailsOrient} =
+        case Right of
+            true  -> {?wxHORIZONTAL, ?wxVERTICAL};
+            false -> {?wxVERTICAL, ?wxHORIZONTAL}
+        end,
+    replaceChildBoxSizer(EditSizer, 0, DetailsOrient),
+    replaceChildBoxSizer(EditSizer, 2, DetailsOrient),
+    replaceWindowBoxSizer(TextPanel, TextSizer, DetailsOrient, unchanged),
+    replaceWindowBoxSizer(Parent, MainSizer, MainOrient,
+                          case Right of true -> 1; false -> 0 end),
+    wxMenuBar:check(wxFrame:getMenuBar(Frame),
+                    xrcId("detailsOnRightMenuItem"), Right),
+    wxWindow:layout(Parent).
+
+replaceChildBoxSizer(ParentSizer, Index, Orientation) ->
+    Item = wxSizer:getItem(ParentSizer, Index),
+    Old = wxSizerItem:getSizer(Item),
+    New = copyBoxSizer(Old, Orientation, unchanged),
+    %% Replacing a child sizer also deletes the old sizer.
+    true = wxSizer:replace(ParentSizer, Old, New).
+
+replaceWindowBoxSizer(Window, Old, Orientation, LastProportion) ->
+    New = copyBoxSizer(Old, Orientation, LastProportion),
+    wxWindow:setSizer(Window, New).
+
+copyBoxSizer(Old, Orientation, LastProportion) ->
+    New = wxBoxSizer:new(Orientation),
+    Items = wxSizer:getChildren(Old),
+    copySizerItems(Items, Old, New, LastProportion),
+    New.
+
+copySizerItems([], _Old, _New, _LastProportion) -> ok;
+copySizerItems([Item | Rest], Old, New, LastProportion) ->
+    Child = case wxSizerItem:isWindow(Item) of
+                true -> wxSizerItem:getWindow(Item);
+                false -> wxSizerItem:getSizer(Item)
+            end,
+    Proportion = case {Rest, LastProportion} of
+                     {[], Value} when is_integer(Value) -> Value;
+                     _ -> wxSizerItem:getProportion(Item)
+                 end,
+    Flag = wxSizerItem:getFlag(Item),
+    Border = wxSizerItem:getBorder(Item),
+    true = wxSizer:detach(Old, Child),
+    wxSizer:add(New, Child, [{proportion, Proportion}, {flag, Flag}, {border, Border}]),
+    copySizerItems(Rest, Old, New, LastProportion).
+
 showTaskDetails(Show, Frame) ->
     wxWindow:show(obj("taskEditPanel", Frame), [{show, Show}]),
     wxMenuBar:check(wxFrame:getMenuBar(Frame),

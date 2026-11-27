@@ -202,13 +202,19 @@
         <object class="wxMenuItem" name="toggleDetailsMenuItem">
           <label>Show task details</label>
           <accel>Ctrl+D</accel>
-          <help>Show or hide the task details below the task list.</help>
+          <help>Show or hide the task details.</help>
           <checkable>1</checkable>
           <checked>1</checked>
         </object>
+        <object class="wxMenuItem" name="detailsOnRightMenuItem">
+          <label>Show task details on right</label>
+          <accel>Ctrl+Shift+E</accel>
+          <help>Place task details to the right of the task list instead of below it.</help>
+          <checkable>1</checkable>
+        </object>
         <object class="wxMenuItem" name="openTaskDetailsMenuItem">
           <label>Open task details in window</label>
-          <accel>Alt+Ctrl+D</accel>
+          <accel>Ctrl+Alt+T</accel>
           <help>Open the task details in a separate resizable window.</help>
         </object>
         <object class="separator"/>

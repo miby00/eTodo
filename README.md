@@ -1,6 +1,20 @@
 # ![eTodo](priv/www/docs/graphics/eTodo.png)
 eTodo is a P2P task manager written in Erlang. 
 
+In the desktop View menu, **Show task details on right** moves the task editor
+beside the list; turn it off to place the editor below the list. Use
+Command-Shift-E on macOS (Ctrl-Shift-E elsewhere) to toggle it. The position and
+visibility are remembered independently, including when using the separate
+task-details window.
+
+To run the desktop layout regression test on a machine with a graphical
+display, use `ETODO_GUI_TESTS=1 rebar3 eunit --module=eTaskDetailsLayout_tests`.
+
+The wxFormBuilder project is [priv/eTodo.fbp](priv/eTodo.fbp); it generates the
+runtime resource [priv/eTodo.xrc](priv/eTodo.xrc). The root `eTodo.xrc` is a
+separate, older resource. wxFormBuilder also omits the preview-placeholder
+tooltip entries currently present in the runtime resource.
+
 Key functionality include:
 
 * Tasks that can be shared between peers

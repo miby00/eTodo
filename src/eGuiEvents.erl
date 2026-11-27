@@ -134,6 +134,7 @@
          todoUpToolEvent/4,
          toggleFilterMenuItemEvent/4,
          toggleDetailsMenuItemEvent/4,
+         detailsOnRightMenuItemEvent/4,
          openTaskDetailsMenuItemEvent/4,
          taskDetailsDialogCloseEvent/4,
          undoMenuEvent/4,
@@ -918,21 +919,29 @@ toggleFilterMenuItemEvent(_Type, _Id, _Frame,
     setMsgFilter(State, not IsChecked, Settings, User).
 
 %%====================================================================
-%% Show or hide the task details below the task list
+%% Show or hide the task details
 %%====================================================================
 toggleDetailsMenuItemEvent(_Type, _Id, Frame,
                            State = #guiState{menuBar = MenuBar,
                                              user    = User}) ->
     Show    = wxMenuBar:isChecked(MenuBar, xrcId("toggleDetailsMenuItem")),
     eGuiFunctions:showTaskDetails(Show, Frame),
-    UserCfg = eTodoDB:readUserCfg(User),
-    %% The field once held the splitter position.
-    Details = case Show of
-                  true  -> shown;
-                  false -> hidden
-              end,
-    eTodoDB:saveUserCfg(UserCfg#userCfg{splitterMain = Details}),
+    saveTaskDetailsPreference(User, MenuBar),
     State.
+
+detailsOnRightMenuItemEvent(_Type, _Id, Frame,
+                            State = #guiState{menuBar = MenuBar, user = User}) ->
+    Right = wxMenuBar:isChecked(MenuBar, xrcId("detailsOnRightMenuItem")),
+    eGuiFunctions:setTaskDetailsPosition(Right, Frame),
+    saveTaskDetailsPreference(User, MenuBar),
+    State.
+
+saveTaskDetailsPreference(User, MenuBar) ->
+    Show = wxMenuBar:isChecked(MenuBar, xrcId("toggleDetailsMenuItem")),
+    Right = wxMenuBar:isChecked(MenuBar, xrcId("detailsOnRightMenuItem")),
+    UserCfg = eTodoDB:readUserCfg(User),
+    eTodoDB:saveUserCfg(
+      UserCfg#userCfg{splitterMain = eGuiFunctions:taskDetailsPreference(Show, Right)}).
 
 openTaskDetailsMenuItemEvent(_Type, _Id, Frame,
                              State) ->
@@ -946,6 +955,14 @@ openTaskDetailsMenuItemEvent(_Type, _Id, Frame,
 openTaskDetailsDialog(Frame, State) ->
     Dialog = wxDialog:new(Frame, -1, "Task Details",
                           [{style, ?wxDEFAULT_DIALOG_STYLE bor ?wxRESIZE_BORDER}]),
+    MenuBar = wxFrame:getMenuBar(Frame),
+    Right = wxMenuBar:isChecked(MenuBar, xrcId("detailsOnRightMenuItem")),
+    case Right of
+        true ->
+            eGuiFunctions:setTaskDetailsPosition(false, Frame),
+            wxMenuBar:check(MenuBar, xrcId("detailsOnRightMenuItem"), true);
+        false -> ok
+    end,
     %% Cache descendants before moving their parent out of the main frame.
     _ = obj("descAreaPreview", State),
     _ = obj("commentAreaPreview", State),
@@ -964,6 +981,8 @@ openTaskDetailsDialog(Frame, State) ->
     put(taskDetailsDialog, Dialog),
     wxMenuBar:enable(wxFrame:getMenuBar(Frame),
                      xrcId("toggleDetailsMenuItem"), false),
+    wxMenuBar:enable(wxFrame:getMenuBar(Frame),
+                     xrcId("detailsOnRightMenuItem"), false),
     wxDialog:show(Dialog),
     wxWindow:layout(Dialog),
     wxWindow:layout(Parent),
@@ -997,11 +1016,20 @@ taskDetailsDialogCloseEvent(_Type, _Id, Frame,
     DialogSizer = wxWindow:getSizer(Dialog),
     wxSizer:detach(DialogSizer, Panel),
     wxWindow:reparent(Panel, Parent),
-    wxSizer:add(ParentSizer, Panel, [{proportion, 0}, {flag, ?wxEXPAND}]),
+    Right = wxMenuBar:isChecked(wxFrame:getMenuBar(Frame),
+                                xrcId("detailsOnRightMenuItem")),
+    Proportion = case Right of true -> 1; false -> 0 end,
+    wxSizer:add(ParentSizer, Panel, [{proportion, Proportion}, {flag, ?wxEXPAND}]),
+    case Right of
+        true -> eGuiFunctions:setTaskDetailsPosition(true, Frame);
+        false -> ok
+    end,
     Show = wxMenuBar:isChecked(wxFrame:getMenuBar(Frame),
                                xrcId("toggleDetailsMenuItem")),
     wxMenuBar:enable(wxFrame:getMenuBar(Frame),
                      xrcId("toggleDetailsMenuItem"), true),
+    wxMenuBar:enable(wxFrame:getMenuBar(Frame),
+                     xrcId("detailsOnRightMenuItem"), true),
     eGuiFunctions:showTaskDetails(Show, Frame),
     wxWindow:layout(Parent),
     wxWindow:destroy(Dialog),

@@ -6,6 +6,15 @@ preview_control_types_test() ->
     ?assertEqual(wxWebView, eGuiFunctions:type("descAreaPreview")),
     ?assertEqual(wxWebView, eGuiFunctions:type("commentAreaPreview")).
 
+task_details_preference_test() ->
+    lists:foreach(
+      fun({Show, Right, Preference}) ->
+          ?assertEqual(Preference, eGuiFunctions:taskDetailsPreference(Show, Right)),
+          ?assertEqual({Show, Right}, eGuiFunctions:taskDetailsState(Preference))
+      end, [{true, false, shown}, {false, false, hidden},
+            {true, true, right}, {false, true, hidden_right}]),
+    ?assertEqual({true, false}, eGuiFunctions:taskDetailsState(250)).
+
 list_column_strips_markdown_test() ->
     ?assertEqual("Title", eGuiFunctions:colFormat("## Title\n\nBody")),
     ?assertEqual("Fix bold and code in docs and more",

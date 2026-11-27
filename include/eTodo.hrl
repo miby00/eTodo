@@ -145,6 +145,7 @@
         "statusLang"              => wxStaticText,
         "taskEditPanel"           => wxPanel,
         "taskSplitPanel"          => wxPanel,
+        "taskTextPanel"           => wxPanel,
         "taskListChoice"          => wxChoice,
         "timeLogPanel"            => wxPanel,
         "timeLogReport"           => wxWebView,

@@ -554,8 +554,10 @@ initGUI(Arg) ->
     wxToolBar:enableTool(ToolBar, Back, false),
 
     wxFrame:show(Frame),
-    eGuiFunctions:showTaskDetails(
-      UserConfig#userCfg.splitterMain =/= hidden, Frame),
+    {ShowDetails, DetailsOnRight} =
+        eGuiFunctions:taskDetailsState(UserConfig#userCfg.splitterMain),
+    eGuiFunctions:setTaskDetailsPosition(DetailsOnRight, Frame),
+    eGuiFunctions:showTaskDetails(ShowDetails, Frame),
     case DefUserCfg#userCfg.showLogin of
         true ->
             eGuiEvents:loginMenuItemEvent(undefined,
@@ -1509,7 +1511,8 @@ connectMainFrame(Frame, Dict) ->
                  "helpMenu1", "updateMenu", "sendChatMenu",
                  "replyMenu", "replyAllMenu", "setAvatarMenuItem",
                  "backupMenuItem", "restoreMenuItem", "pluginMenuItem",
-                 "toggleFilterMenuItem", "toggleDetailsMenuItem"],
+                 "toggleFilterMenuItem", "toggleDetailsMenuItem",
+                 "detailsOnRightMenuItem"],
     MenuItems2 = ["openTaskDetailsMenuItem"],
 
     MenuChoice = ["userStatusChoice", "statusChoice", "priorityChoice",
