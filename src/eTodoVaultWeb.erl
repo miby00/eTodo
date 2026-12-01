@@ -6,7 +6,7 @@
 
 page(Token, List, Task) ->
     eTodoMistAuth:with_vault_session(Token, read, fun(User, Csrf) ->
-        {ok, render(User, Csrf, to_list(List), to_list(Task), "", false)}
+        {ok, render(User, Csrf, to_list(List), to_list(Task), "", false, false)}
     end).
 
 session(Token) ->
@@ -15,6 +15,16 @@ session(Token) ->
                #{<<"remaining">> => eTodoDB:vaultLifetime()}))}
     end).
 
+action(Token, Csrf, <<"generate">>, List, _, _, Task, _) ->
+    eTodoMistAuth:with_vault_session(Token, Csrf, fun(User, ExpectedCsrf) ->
+        case parse_uid(Task) of
+            {ok, _} ->
+                {ok, render(User, ExpectedCsrf, to_list(List), to_list(Task), "", false, true)};
+            error ->
+                {ok, render(User, ExpectedCsrf, to_list(List), "",
+                            eTodoVault:error_text(invalid_task), false, false)}
+        end
+    end);
 action(Token, Csrf, Action, List, Password, Confirm, Task, Secret) ->
     eTodoMistAuth:with_vault_session(Token, Csrf, fun(User, ExpectedCsrf) ->
         Name = to_list(List),
@@ -24,7 +34,7 @@ action(Token, Csrf, Action, List, Password, Confirm, Task, Secret) ->
                       {error, Reason} -> eTodoVault:error_text(Reason)
                   end,
         {ok, render(User, ExpectedCsrf, Name, to_list(Task), Message,
-                    Action =:= <<"lock">>)}
+                    Action =:= <<"lock">>, false)}
     end).
 
 perform(<<"protect">>, User, List, Password, Password, _, _) ->
@@ -42,7 +52,7 @@ perform(<<"secret">>, _, _, _, _, Task, Secret) ->
     end;
 perform(_, _, _, _, _, _, _) -> {error, invalid_action}.
 
-render(User, Csrf, SelectedList, Task, Message, Locked) ->
+render(User, Csrf, SelectedList, Task, Message, Locked, Generate) ->
     {Selected, SecretUid} =
         case parse_uid(Task) of
             {ok, Uid} ->
@@ -81,12 +91,12 @@ render(User, Csrf, SelectedList, Task, Message, Locked) ->
       form(Csrf, "lock", "", [
           "<button class=\"btn btn-warning\">Lock all protected lists</button>"]),
       case Lists of [] -> "<p>Create a custom list in the task view first.</p>";
-          _ -> [list_card(User, Csrf, L, Selected, SecretUid) || L <- Lists]
+          _ -> [list_card(User, Csrf, L, Selected, SecretUid, Generate) || L <- Lists]
       end,
       "</div></main></body></html>"
     ]).
 
-list_card(User, Csrf, List, Selected, SecretUid) ->
+list_card(User, Csrf, List, Selected, SecretUid, Generate) ->
     Body = case eTodoDB:vaultInfo(User, List) of
         unprotected ->
             form(Csrf, "protect", List, [
@@ -112,7 +122,7 @@ list_card(User, Csrf, List, Selected, SecretUid) ->
                      uri_string:quote(unicode:characters_to_binary(List)),
                      "\">Open tasks / add task</a>",
                      case List =:= Selected andalso SecretUid =/= undefined of
-                         true -> secret_editor(Csrf, List, SecretUid);
+                         true -> secret_editor(Csrf, List, SecretUid, Generate);
                          false -> ""
                      end,
                      form(Csrf, "unprotect", List, [
@@ -127,18 +137,18 @@ list_card(User, Csrf, List, Selected, SecretUid) ->
      case List =:= Selected of true -> " id=\"selected-list\""; false -> "" end,
      "><h2>", esc(List), "</h2>", Body, "</section>"].
 
-secret_editor(Csrf, List, Uid) ->
+secret_editor(Csrf, List, Uid, Generate) ->
     case eTodoDB:getTodo(Uid) of
         #todo{description = Description} ->
             case eTodoDB:getSecret(Uid) of
                 {ok, Value} ->
-                    form(Csrf, "secret", List, [
-                        hidden("task", integer_to_list(Uid)),
+                    Task = hidden("task", integer_to_list(Uid)),
+                    {Draft, Status} = secret_draft(Value, Generate),
+                    [form(Csrf, "secret", List, [
+                        Task,
                         "<h3 class=\"h5 mt-2 text-break\">", esc(task_title(Description)), "</h3>",
                         "<label for=\"task-secret\">Secret / Password</label>",
-                        "<input class=\"form-control\" id=\"task-secret\" "
-                        "type=\"password\" name=\"secret\" autocomplete=\"off\" "
-                        "maxlength=\"4096\" value=\"", esc(Value), "\">",
+                        etodo_task_secret:password_field(Draft),
                         "<button type=\"button\" class=\"btn btn-outline-secondary my-2\" "
                         "data-secret-reveal=\"task-secret\">Reveal / hide</button> ",
                         "<button type=\"button\" class=\"btn btn-outline-secondary\" "
@@ -146,10 +156,20 @@ secret_editor(Csrf, List, Uid) ->
                         "<button class=\"btn btn-primary\">Save secret</button>",
                         "<p>Empty removes the field. Clipboard history may retain copies. "
                         "Browser clipboard clearing cannot be guaranteed.</p>",
-                        "<p role=\"status\" id=\"secret-status\"></p>"]);
+                        "<p role=\"status\" id=\"secret-status\">", esc(Status), "</p>"]),
+                     "<form id=\"task-secret-generator\" method=\"post\" "
+                     "action=\"/protected#task-secret\">",
+                     hidden("csrf", Csrf), hidden("action", "generate"),
+                     hidden("list", List), Task, "</form>"];
                 {error, Reason} -> ["<p>", esc(eTodoVault:error_text(Reason)), "</p>"]
             end;
         undefined -> ""
+    end.
+
+secret_draft(Value, false) -> {Value, ""};
+secret_draft(Value, true) ->
+    try {etodo_task_secret:generate_password(), "Password generated. Select Save secret to keep it."}
+    catch error:low_entropy -> {Value, "Could not securely generate a password. Try again."}
     end.
 
 task_title(undefined) -> "Untitled task";

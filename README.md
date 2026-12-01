@@ -46,7 +46,11 @@ notes. Existing tasks do not need a new field or a changed peer record format.
 Select **File > Task secret/password...**, or the key icon beside the task title
 on the web, to edit it. The web editor shows only the selected task's
 description and secret. The secret is masked by default, with reveal and copy
-controls. In the web task view, an unlocked list shows its remaining unlock time
+controls. The cog beside the web editor's secret field generates a 15-character
+password with uppercase and lowercase letters, digits, and keyboard symbols.
+Look-alike characters such as `0` and `O` or `1`, `I` and `l` are left out.
+It replaces the field value; select **Save secret** to keep it.
+In the web task view, an unlocked list shows its remaining unlock time
 and keeps the quick-add field. Type a description and press Enter to add a task,
 or open **More options / add a secret** to enter a password at creation. The edit
 field starts blank; leaving it blank keeps the existing secret. Use the separate
