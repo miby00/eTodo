@@ -103,7 +103,6 @@
                         showMenu/2,
                         type/1,
                         updateGui/3,
-                        updateGui/4,
                         updateMsgWindow/2,
                         updateTodo/4,
                         updateTodoInDB/2,
@@ -308,6 +307,7 @@ initGUI(Arg) ->
     wxXmlResource:loadDialog(Xrc,  Search,   Frame, "searchDlg"),
     wxXmlResource:loadDialog(Xrc,  Plugins,  Frame, "pluginDlg"),
     wxXmlResource:loadDialog(Xrc,  LogWork,  Frame, "logWorkDlg"),
+    wxDialog:connect(LogWork, close_window),
     wxXmlResource:loadDialog(Xrc,  Users,    Frame, "userDlg"),
     wxXmlResource:loadDialog(Xrc,  AddList,  Frame, "listDlg"),
     wxXmlResource:loadDialog(Xrc,  Settings, Frame, "settingsDlg"),
@@ -609,7 +609,7 @@ saveGuiText(State = #guiState{activeTodo = {ETodo, Index},
             TaskList = getTaskList(State),
             TodoList = getTodoList(TaskList, State),
             State2   = updateTodo(TodoList, ETodo2, Index, State),
-            eLog:log(debug, ?MODULE, saveGuiText, [ETodo2],
+            eLog:log(debug, ?MODULE, saveGuiText, [ETodo2#etodo.uidDB],
                      "Active todo updated.", ?LINE),
             checkUndoStatus(State2#guiState{activeTodo = {ETodo2, Index}})
     end.
@@ -968,6 +968,11 @@ handle_cast({taskListReordered, List},
         false ->
             {noreply, State}
     end;
+handle_cast(protectedTasksChanged, State) ->
+    {noreply, eTodoVaultGui:clear(State)};
+handle_cast(protectedListsChanged, State) ->
+    eTodoDB:lockVaults(),
+    {noreply, eTodoVaultGui:clear(State)};
 handle_cast({taskListDeleted, List}, State = #guiState{user = User}) ->
     TodoLists1 = getTodoLists(User),
     TodoLists2 = lists:delete(List, TodoLists1),
@@ -1026,59 +1031,21 @@ handle_cast({statusUpdate, UserStatus, Avatar},
     (catch saveAvatar(UserStatus#userStatus.userName, Avatar)),
     State2 = setPeerStatusIfNeeded(State#guiState{userStatus = Users2}),
     {noreply, State2};
-handle_cast({todoUpdated, _Sender, Todo = #todo{}},
-            State = #guiState{user       = User,
-                              rows       = Rows,
-                              columns    = Columns,
-                              activeTodo = {_ETodo, ActiveIndex}}) ->
-    NewTodo  = eTodoDB:newTodo(Todo),
-    eTodoDB:updateTodoNoLocks(Todo),
-    ETodo    = makeETodo(Todo, User, Columns),
-    TaskList = getTaskList(State),
-    TodoList = getTodoList(TaskList, State),
-    State3 = case findIndex(Todo#todo.uid, Rows) of
-                 {ActiveIndex, OldETodo} ->
-                     State2 = updateTodo(TodoList, ETodo, ActiveIndex, State),
-                     updateGui(OldETodo, ETodo, ActiveIndex, State2);
-                 {Index, _} ->
-                     updateTodo(TodoList, ETodo, Index, State);
-                 _ ->
-                     createNewTodo(NewTodo, User, Todo, ETodo, State)
+handle_cast({todoUpdated, User, #todo{uid = Uid}}, State = #guiState{user = User}) ->
+    %% Local/web edits are already committed. A delayed notification must
+    %% neither replay its payload nor resurrect a since-deleted task.
+    Result = case eTodoDB:getPeerTodo(Uid) of
+                 undefined -> ignored;
+                 Current -> {updated, Current}
              end,
-    {noreply, State3};
-handle_cast({todoUpdated, _Sender, Todo = #diff{}},
-            State = #guiState{user       = User,
-                              rows       = Rows,
-                              columns    = Columns,
-                              activeTodo = {_ETodo, ActiveIndex}}) ->
-    State3 =
-        case eTodoDB:newTodo(Todo) of
-            true ->
-                %% Shouldn't be a diff, this is a removed task, ignore.
-                State;
-            false ->
-                eTodoDB:updateTodoNoLocks(Todo),
-                Todo2    = eTodoDB:getTodo(Todo#diff.uid),
-                ETodo    = makeETodo(Todo2, User, Columns),
-                TaskList = getTaskList(State),
-                TodoList = getTodoList(TaskList, State),
-                case findIndex(Todo2#todo.uid, Rows) of
-                    {ActiveIndex, OldETodo} ->
-                        State2= updateTodo(TodoList, ETodo, ActiveIndex, State),
-                        updateGui(OldETodo, ETodo, ActiveIndex, State2);
-                    {Index, _} ->
-                        updateTodo(TodoList, ETodo, Index, State);
-                    _ ->
-                        %% Task should exist, ignore
-                        State
-                end
-        end,
-    {noreply, State3};
+    {noreply, showPeerUpdate(Result, State)};
+handle_cast({todoUpdated, _Sender, Update}, State = #guiState{user = User}) ->
+    {noreply, showPeerUpdate(eTodoDB:applyPeerTodo(User, Update), State)};
 handle_cast({checkConflict, User, PeerUser,
              OldLocalConTime, OldRemoteConTime, Diff}, State) ->
-    State2 = doCheckConflict(User, PeerUser,
-                             OldLocalConTime, OldRemoteConTime,
-                             Diff, State),
+    State2 = eTodoVault:with_context(peer, fun() ->
+        doCheckConflict(User, PeerUser, OldLocalConTime, OldRemoteConTime, Diff, State)
+    end),
     {noreply, State2};
 handle_cast({delayedUpdateGui, ETodo, Index}, State) ->
     %% Do not execute old update, because a new eTodo has already been selected.
@@ -1096,8 +1063,7 @@ handle_cast(updateExternalUsers, State) ->
 handle_cast({webStatus, Status, StatusMsg}, State) ->
     eGuiFunctions:setUserStatus(Status, State),
     wxComboBox:setValue(obj("userStatusMsg", State), StatusMsg),
-    eGuiFunctions:userStatusUpdate(State),
-    {noreply, State};
+    {noreply, eGuiFunctions:userStatusUpdate(State)};
 handle_cast({updateStatus, Status, StatusMsg}, State) ->
     eGuiFunctions:setUserStatus(Status, State),
     eTodoStatus:set_status(State#guiState.user, Status, StatusMsg),
@@ -1209,6 +1175,9 @@ handle_event(#wx{event = #wxClose{}, obj = Frame},
     State2 = saveGuiSettings(State),
     {stop, normal, State2};
 
+handle_event(#wx{event = #wxClose{}, obj = Dialog}, State = #guiState{logWorkDlg = Dialog}) ->
+    {noreply, eTodoVaultGui:dismiss_work_log(State)};
+
 handle_event(#wx{event = #wxClose{}, obj = Dialog},
              State = #guiState{frame = Frame}) ->
     case get(taskDetailsDialog) of
@@ -1272,9 +1241,16 @@ handle_event(Event = #wx{}, State) ->
 %%                                       {stop, Reason, State}
 %% Description: Handling all non call/cast messages
 %%--------------------------------------------------------------------
+handle_info(lockProtectedViews, State) ->
+    eTodoDB:lockVaults(),
+    {noreply, eTodoVaultGui:clear(State)};
 handle_info({delayedUpdateGui, ETodo, Index}, State) ->
-    State2 = updateGui(ETodo, Index, State),
-    {noreply, State2#guiState{delayedUpdate = undefined}};
+    case eTodoDB:getTodo(ETodo#etodo.uidDB) of
+        undefined -> {noreply, eTodoVaultGui:clear(State)};
+        _ ->
+            State2 = updateGui(ETodo, Index, State),
+            {noreply, State2#guiState{delayedUpdate = undefined}}
+    end;
 handle_info({timerEnded, MsgTxt, TPom}, State = #guiState{user = User}) ->
     alarmEntry(timer, MsgTxt),
     ePluginServer:eReceivedAlarmMsg("Notify: " ++ MsgTxt),
@@ -1431,14 +1407,26 @@ smallIcon() ->
 %% Notes    :
 %%======================================================================
 handle_cmd(Name, Type, Id, Frame, State) ->
+    case eTodoVaultGui:allowed(Name, State) of
+        true -> handle_allowed_cmd(Name, Type, Id, Frame, State);
+        false ->
+            eTodoVaultGui:notify(Frame,
+                "This operation is disabled for protected tasks."),
+            {noreply, State}
+    end.
+
+handle_allowed_cmd(Name, Type, Id, Frame, State) ->
     Function = list_to_atom(Name ++ "Event"),
     case catch eGuiEvents:Function(Type, Id, Frame, State) of
-        {'EXIT', {undef, [{eGuiEvents, Function, _, _} | _]} = Reason} ->
-            eLog:log(debug, ?MODULE, handle_cmd, [Reason],
+        {'EXIT', {undef, [{eGuiEvents, Function, _, _} | _]}} ->
+            eLog:log(debug, ?MODULE, handle_cmd, [Function],
                      "No callback implemented.", ?LINE),
             {noreply, State};
-        {'EXIT', Reason} ->
-            eLog:log(error, ?MODULE, handle_cmd, [Function, Reason],
+        {vault_error, Reason} ->
+            eTodoVaultGui:notify(Frame, eTodoVault:error_text(Reason)),
+            {noreply, State};
+        {'EXIT', _Reason} ->
+            eLog:log(error, ?MODULE, handle_cmd, [Function],
                      "GUI callback failed.", ?LINE),
             {noreply, State};
         stop ->
@@ -1451,8 +1439,8 @@ handle_cmd(Name, Type, Id, Frame, State) ->
 handle_cmd(Name, Type, Index, Id, Frame, State) ->
     Function = list_to_atom(Name ++ "Event"),
     case catch eGuiEvents:Function(Type, Index, Id, Frame, State) of
-        {'EXIT', Reason} ->
-            eLog:log(debug, ?MODULE, handle_cmd, [Reason],
+        {'EXIT', _Reason} ->
+            eLog:log(debug, ?MODULE, handle_cmd, [Function],
                      "No callback implemented.", ?LINE),
             {noreply, State};
         stop ->
@@ -1511,6 +1499,7 @@ connectMainFrame(Frame, Dict) ->
                  "helpMenu1", "updateMenu", "sendChatMenu",
                  "replyMenu", "replyAllMenu", "setAvatarMenuItem",
                  "backupMenuItem", "restoreMenuItem", "pluginMenuItem",
+                 "protectedListsMenuItem", "taskSecretMenuItem",
                  "toggleFilterMenuItem", "toggleDetailsMenuItem",
                  "detailsOnRightMenuItem"],
     MenuItems2 = ["openTaskDetailsMenuItem"],
@@ -1656,17 +1645,59 @@ saveEtodoSettings(#guiState{frame = Frame, user = User, filter = Filter}) ->
 %%----------------------------------------------------------------------
 %% Notes    :
 %%======================================================================
-createNewTodo(true, User, Todo, ETodo, State) ->
-    Row = eTodoDB:getRow(User, ?defTaskList),
-    eTodoDB:addTodo(#userInfo{userName = User,
-                              uid      = Todo#todo.uid,
-                              row      = Row,
-                              parent   = ?defTaskList}, Todo),
-    TodoList = getTodoList(?defTaskList, State),
-    systemEntry(Todo#todo.uid, "New: " ++ Todo#todo.description),
-    addTodo(TodoList, ETodo, Row, State);
-createNewTodo(false, _User, _Todo, _ETodo, State) ->
-    State.
+showPeerUpdate(ignored, State) -> State;
+showPeerUpdate(Result, State = #guiState{rows = Rows, user = User, columns = Columns,
+                                         activeTodo = {_, ActiveIndex}}) ->
+    Todo = element(2, Result),
+    eTodoVault:with_context(peer, fun() ->
+        ETodo = makeETodo(Todo, User, Columns),
+        case findIndex(Todo#todo.uid, Rows) of
+            {ActiveIndex, OldETodo} ->
+                List = getTodoList(getTaskList(State), State),
+                State2 = updateTodo(List, ETodo, ActiveIndex, State),
+                displayPeerFields(OldETodo, ETodo, State2),
+                State2#guiState{activeTodo = {ETodo, ActiveIndex}};
+            {Index, _} ->
+                updateTodo(getTodoList(getTaskList(State), State), ETodo, Index, State);
+            _ ->
+                case Result of
+                    {created, Todo, _DBRow} ->
+                        systemEntry(Todo#todo.uid, "New: " ++ Todo#todo.description),
+                        case getTaskList(State) of
+                            TaskList when TaskList =:= ?defTaskList; TaskList =:= ?defInbox ->
+                                List = getTodoList(TaskList, State),
+                                addTodo(List, ETodo, wxListCtrl:getItemCount(List), State);
+                            _ -> State
+                        end;
+                    {updated, Todo} -> State
+                end
+        end
+    end).
+
+%% The normal editor refresh saves its fields back to the DB. Peer rendering
+%% must only display the committed result, even if the task changes again.
+displayPeerFields(Old, New, State) ->
+    updateValue("descriptionAreaSTC", State, New#etodo.description, Old#etodo.description),
+    updateValue("commentAreaSTC", State, New#etodo.comment, Old#etodo.comment),
+    updateValue("sharedWithText", State, New#etodo.sharedWith, Old#etodo.sharedWith),
+    updateValue("addedToLists", State, New#etodo.lists, Old#etodo.lists),
+    setSelection("statusChoice", State, New#etodo.status, Old#etodo.status),
+    setSelection("priorityChoice", State, New#etodo.priority, Old#etodo.priority),
+    case New#etodo.dueTimeDB =/= Old#etodo.dueTimeDB of
+        true ->
+            wxCheckBox:setValue(obj("dueDateUsed", State), New#etodo.dueTimeDB =/= undefined),
+            wxDatePickerCtrl:setValue(obj("dueDatePicker", State), date2wxDate(New#etodo.dueTimeDB));
+        false -> ok
+    end,
+    case New#etodo.owner =/= Old#etodo.owner of
+        true -> setOwner(obj("ownerChoice", State), State#guiState.user, New#etodo.owner);
+        false -> ok
+    end,
+    Progress = case New#etodo.statusDB of
+                   done -> 100;
+                   _ -> default(New#etodo.progress, 0)
+               end,
+    wxSpinCtrl:setValue(obj("progressInfo", State), Progress).
 
 %%======================================================================
 %% Function :
@@ -1763,71 +1794,50 @@ doCheckConflict(_User, _PeerUser, _OldLocalConTime, _OldRemoteConTime,
     State;
 doCheckConflict(User, PeerUser, OldLocalConTime, OldRemoteConTime,
                 {[], [Remote|Rest]}, State) ->
-    case Remote#todo.createTime > OldRemoteConTime of
+    State2 = case Remote#todo.createTime > OldRemoteConTime of
         true ->
-            %% Only remote add to local.
-            todoUpdated(PeerUser, Remote);
-        false ->
-            %% We have already removed this one.
-            eLog:log(debug, ?MODULE, checkConflict, [Remote],
-                     "Already removed todo, do not update local todo.", ?LINE)
+            showPeerUpdate(eTodoDB:addPeerTodo(User, Remote), State);
+        false -> State
     end,
     doCheckConflict(User, PeerUser,
                     OldLocalConTime, OldRemoteConTime,
-                    {[], Rest}, State);
+                    {[], Rest}, State2);
 doCheckConflict(User, PeerUser,
-                OldLocalConTime, OldRemoteConTime,
-                {[Local|Rest], []}, State) ->
-    %% Only local, send to other peer if this one is new since last connect.
-    case Local#todo.createTime > OldLocalConTime of
-        true ->
-            ePeerEM:todoUpdated(User, [PeerUser], Local);
-        false ->
-            eLog:log(debug, ?MODULE, checkConflict, [Local],
-                     "Already removed todo, do not update todo on "
-                     "other peers.", ?LINE)
+                OldLocalConTime, OldRemoteConTime, {[#todo{uid = Uid}|Rest], RemoteList},
+                State) ->
+    {Remote, RemoteRest} = case lists:keytake(Uid, #todo.uid, RemoteList) of
+                               false -> {undefined, RemoteList};
+                               {value, Found, Tail} -> {Found, Tail}
+                           end,
+    State2 = case eTodoDB:getPeerTodo(Uid) of
+                 Local = #todo{sharedWith = Shares} when is_list(Shares) ->
+                     case lists:member(PeerUser, Shares) andalso lists:member(User, Shares) of
+                         true -> reconcilePublic(User, PeerUser, OldLocalConTime,
+                                                 Local, Remote, State);
+                         false -> State
+                     end;
+                 _ -> State
+             end,
+    doCheckConflict(User, PeerUser, OldLocalConTime, OldRemoteConTime,
+                    {Rest, RemoteRest}, State2).
+
+reconcilePublic(_, _, _, Todo, Todo, State) -> State;
+reconcilePublic(User, PeerUser, Since, Local, undefined, State) ->
+    case Local#todo.createTime > Since of
+        true -> ePeerEM:todoUpdated(User, [PeerUser], Local);
+        false -> ok
     end,
-    doCheckConflict(User, PeerUser,
-                    OldLocalConTime, OldRemoteConTime,
-                    {Rest, []}, State);
-doCheckConflict(User, PeerUser,
-                OldLocalConTime, OldRemoteConTime, {[Local|Rest], RemoteList},
-                State = #guiState{conflictDlg = Conflict}) ->
-    LocalTodo = eTodoDB:getTodo(Local#todo.uid), %% Get newest data
-    case lists:keytake(Local#todo.uid, #todo.uid, RemoteList) of
-        {value, LocalTodo, RemoteRest} -> %% They are the same
-            doCheckConflict(User, PeerUser,
-                            OldLocalConTime, OldRemoteConTime,
-                            {Rest, RemoteRest}, State);
-        {value, Remote, RemoteRest} ->    %% They differ
-            State2 = fillConflictWindow(Local, Remote, State),
-            case wxDialog:showModal(Conflict) of
-                ?useLocal ->
-                    Local2 = getConflictSettings(Local, State),
-                    eTodoDB:updateTodoNoDiff(User, Local2);
-                ?useRemote ->
-                    eTodoDB:updateTodoNoDiff(User, Remote);
-                ?wxID_CANCEL ->
-                    eTodoDB:updateTodoNoDiff(User, Local)
-            end,
-            State3 = updateTodoWindow(State2),
-            doCheckConflict(User, PeerUser,
-                            OldLocalConTime, OldRemoteConTime,
-                            {Rest, RemoteRest}, State3);
-        _ ->
-            %% Only local, send to other peer if this
-            %% one is new since last connect.
-            case Local#todo.createTime > OldLocalConTime of
-                true ->
-                    ePeerEM:todoUpdated(User, [PeerUser], Local);
-                false ->
-                    eLog:log(debug, ?MODULE, checkConflict, [Local],
-                             "Already removed todo, do not update "
-                             "todo on other peers.", ?LINE)
-            end,
-            doCheckConflict(User, PeerUser,
-                            OldLocalConTime, OldRemoteConTime,
-                            {Rest, RemoteList}, State)
+    State;
+reconcilePublic(User, _, _, Local, Remote, State = #guiState{conflictDlg = Conflict}) ->
+    State2 = fillConflictWindow(Local, Remote, State),
+    Selected = case wxDialog:showModal(Conflict) of
+                   ?useLocal -> getConflictSettings(Local, State);
+                   ?useRemote -> Remote;
+                   ?wxID_CANCEL -> Local
+               end,
+    case eTodoDB:getPeerTodo(Local#todo.uid) of
+        Local -> showPeerUpdate(eTodoDB:updateTodoNoDiff(User, Selected), State2);
+        _ -> State2
     end.
 
 %%======================================================================
@@ -1904,17 +1914,10 @@ showLogWork(Uid, Date, State = #guiState{ctrlMod = true, user = User}) ->
     State;
 showLogWork(Uid, Date, State) ->
     %% ETodo link clicked, open log work dialog.
-    Todo    = eTodoDB:getTodo(Uid),
-    User    = State#guiState.user,
-    Columns = State#guiState.columns,
-    ETodo   = makeETodo(Todo, User, Columns),
     LWDlg   = State#guiState.logWorkDlg,
-    State3  = State#guiState{activeTodo = {ETodo, -1}},
     DateObj = wxXmlResource:xrcctrl(LWDlg, "workDate", wxDatePickerCtrl),
     wxDatePickerCtrl:setValue(DateObj, date2wxDate(Date)),
-    eGuiEvents:logWorkButtonEvent(undefined, undefined,
-                                  undefined, State3),
-    State3.
+    eGuiEvents:openWorkLog(Uid, State).
 
 
 %%====================================================================

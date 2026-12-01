@@ -109,6 +109,9 @@ with_fixture(Test) ->
 
 database(Records) ->
     receive
+        {'$gen_call', From, {vault_call, _, Request}} ->
+            self() ! {'$gen_call', From, Request},
+            database(Records);
         {messages, NewRecords} ->
             database(NewRecords);
         {'$gen_call', From, {getMessageList, "test", _, _}} ->

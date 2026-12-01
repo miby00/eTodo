@@ -25,6 +25,7 @@
          addTaskMenuEvent/4,
          backToolEvent/4,
          backupMenuItemEvent/4,
+         protectedListsMenuItemEvent/4, taskSecretMenuItemEvent/4,
          bookmarkBtnEvent/4,
          checkBoxUseFilterEvent/4,
          commentAreaSTCEvent/4,
@@ -59,6 +60,7 @@
          loginOkEvent/4,
          logoutMenuItemEvent/4,
          logWorkButtonEvent/4,
+         openWorkLog/2,
          logWorkCancelEvent/4,
          logWorkOkEvent/4,
          mainNotebookEvent/4,
@@ -330,12 +332,12 @@ loginToCircle(Default, OldUser, User, Circle, Password, Md5Pwd,
                                         showLogin  = ShowLogin,
                                         oldPwd     = OldPwd}),
     wxFrame:setTitle(Frame, "eTodo - " ++ User ++ " (" ++ Circle ++ ")"),
-    (catch doLogout(OldUser, LoggedIn)),
+    Clean = doLogout(OldUser, State),
     if LoggedIn -> timer:sleep(4000);
        true     -> ok
     end,
     TodoLists = getTodoLists(User),
-    State2 = State#guiState{user = User},
+    State2 = Clean#guiState{user = User},
     setTaskLists(TodoLists, State2),
     %% Add handler to receive events
     ePeerEM:del_handler(eTodoEH, User),
@@ -363,6 +365,12 @@ loginCancelEvent(_Type, _Id, _Frame,  State = #guiState{loginDlg = Login}) ->
 %% Backup and restore database
 %%====================================================================
 
+protectedListsMenuItemEvent(_Type, _Id, _Frame, State) ->
+    eTodoVaultGui:manage(State).
+
+taskSecretMenuItemEvent(_Type, _Id, _Frame, State) ->
+    eTodoVaultGui:secret(State).
+
 backupMenuItemEvent(_Type, _Id, Frame,  State) ->
     FileSaveDlg = wxFileDialog:new(Frame, [{style, ?wxFD_SAVE}]),
     wxFileDialog:setFilename(FileSaveDlg, "eTodoDB.bup"),
@@ -376,25 +384,46 @@ backupMenuItemEvent(_Type, _Id, Frame,  State) ->
     wxFileDialog:destroy(FileSaveDlg),
     State.
 restoreMenuItemEvent(_Type, _Id, Frame,  State) ->
-    FileOpenDlg = wxFileDialog:new(Frame, [{style, ?wxFD_OPEN}]),
-    case wxFileDialog:showModal(FileOpenDlg) of
-        ?wxID_OK ->
-            FullPath = wxFileDialog:getPath(FileOpenDlg),
-            mnesia:restore(FullPath, [{default_op, recreate_tables}]);
-        ?wxID_CANCEL ->
-            ok
-    end,
-    wxFileDialog:destroy(FileOpenDlg),
-    State2 = updateTodoWindow(State),
-    eTodoDB:clearUndo(),
-    checkUndoStatus(State2).
+    Dialog = wxFileDialog:new(Frame, [{message, "Restore eTodo database from backup"},
+                                      {style, ?wxFD_OPEN bor ?wxFD_FILE_MUST_EXIST}]),
+    try
+        case wxFileDialog:showModal(Dialog) of
+            ?wxID_OK ->
+                Confirm = wxMessageDialog:new(Frame,
+                    "Replace the current database contents with this backup?",
+                    [{caption, "Restore database"},
+                     {style, ?wxYES_NO bor ?wxNO_DEFAULT bor ?wxICON_WARNING}]),
+                Result = try
+                    case wxMessageDialog:showModal(Confirm) of
+                        ?wxID_YES -> eTodoDB:restoreBackup(wxFileDialog:getPath(Dialog));
+                        _ -> cancelled
+                    end
+                after wxMessageDialog:destroy(Confirm)
+                end,
+                case Result of
+                    cancelled -> State;
+                    ok -> checkUndoStatus(eTodoVaultGui:clear(State));
+                    {error, Reason} ->
+                        Text = case Reason of
+                            unsafe_vault -> "This backup conflicts with protected tasks or lists.";
+                            incompatible_schema -> "This is not a compatible full eTodo backup.";
+                            unreadable_backup -> "Could not read the selected Mnesia backup.";
+                            restore_failed -> "The database transaction failed."
+                        end,
+                        eTodoVaultGui:notify(Frame, Text ++ " No data was restored."),
+                        State
+                end;
+            _ -> State
+        end
+    after wxFileDialog:destroy(Dialog)
+    end.
 
 %%====================================================================
 %% Reminder button
 %%====================================================================
 setReminderButtonEvent(_Type, _Id, _Frame,
                        State = #guiState{activeTodo = {undefined, _}}) ->
-    eLog:log(debug, ?MODULE, handle_event, [State],
+    eLog:log(debug, ?MODULE, handle_event, [],
              "Active todo undefined.", ?LINE),
     State;
 setReminderButtonEvent(Type, Id, Frame,
@@ -1174,8 +1203,9 @@ taskListChoiceEvent(_Type, _Id, _Frame, State = #guiState{user = User}) ->
             TaskList ->
                 UserCfg = eTodoDB:readUserCfg(User),
                 eTodoDB:saveUserCfg(UserCfg#userCfg{lastTaskList = TaskList}),
-                updateTodoWindow(State#guiState{activeTodo = {undefined, -1},
-                                                drillDown  = []})
+                Unlocked = eTodoVaultGui:open_list(State#guiState{
+                                      activeTodo = {undefined, -1}, drillDown = []}),
+                eTodoVaultGui:clear(Unlocked)
         end,
     focusAndSelect(State2).
 
@@ -1856,8 +1886,32 @@ sendIfExternal(User, [ExtUser|Rest], From, Peer, Msg) ->
 %%====================================================================
 %% Log work button
 %%====================================================================
-logWorkButtonEvent(_Type, _Id, _Frame, State = #guiState{logWorkDlg = LWDlg,
-                                                         user       = User}) ->
+logWorkButtonEvent(_Type, _Id, _Frame, State = #guiState{activeTodo = {#etodo{uidDB = Uid}, _}}) ->
+    openWorkLog(Uid, State);
+logWorkButtonEvent(_Type, _Id, _Frame, State) ->
+    eTodoVaultGui:dismiss_work_log(State).
+
+openWorkLog(Uid, State = #guiState{user = User}) ->
+    withWorkLogTask(fun populateWorkLog/3, State#guiState{logWorkTask = {User, Uid}}).
+
+withWorkLogTask(Action, State = #guiState{user = User, logWorkTask = {User, Uid}}) ->
+    try
+        case eTodoDB:getTodo(Uid) of
+            #todo{} = Todo -> Action(integer_to_list(Uid), Todo, State);
+            undefined -> eTodoVaultGui:dismiss_work_log(State)
+        end
+    catch
+        throw:{vault_error, Reason} ->
+            Clean = eTodoVaultGui:dismiss_work_log(State),
+            eTodoVaultGui:notify(State#guiState.frame, eTodoVault:error_text(Reason)),
+            Clean
+    end;
+withWorkLogTask(_, State = #guiState{logWorkTask = undefined}) ->
+    State;
+withWorkLogTask(_, State) ->
+    eTodoVaultGui:dismiss_work_log(State).
+
+populateWorkLog(Uid, Todo, State = #guiState{logWorkDlg = LWDlg, user = User}) ->
     HoursObj   = wxXmlResource:xrcctrl(LWDlg, "workHours",       wxSpinCtrl),
     MinutesObj = wxXmlResource:xrcctrl(LWDlg, "workMinutes",     wxSpinCtrl),
     DateObj    = wxXmlResource:xrcctrl(LWDlg, "workDate",        wxDatePickerCtrl),
@@ -1868,8 +1922,6 @@ logWorkButtonEvent(_Type, _Id, _Frame, State = #guiState{logWorkDlg = LWDlg,
     WLCheckB   = wxXmlResource:xrcctrl(LWDlg, "workLogCheckBox", wxCheckBox),
     TLCheckB   = wxXmlResource:xrcctrl(LWDlg, "timeLogCheckBox", wxCheckBox),
 
-    {ETodo, _} = State#guiState.activeTodo,
-    Uid        = ETodo#etodo.uid,
     Date2      = case wxDatePickerCtrl:getValue(DateObj) of
                      {{2001,1,1}, _} ->
                          Date = date(),
@@ -1883,7 +1935,7 @@ logWorkButtonEvent(_Type, _Id, _Frame, State = #guiState{logWorkDlg = LWDlg,
     {Date2, Hours, Minutes} = eTodoDB:getLoggedWork(User, Uid, Date2),
     {Estimate, Remaining}  = eTodoDB:getTime(Uid),
     {ok, Desc, ShowInWorkLog, ShowInTimeLog} = eTodoDB:getWorkDescAll(Uid),
-    Desc2 = getWorkDesc(Desc, ETodo#etodo.description),
+    Desc2 = getWorkDesc(Desc, toStr(Todo#todo.description)),
     Spent = eTodoDB:getAllLoggedWork(Uid) ++ " h",
     LTime = eTodoDB:getAllLoggedWorkDate(Uid),
     wxStaticText:setToolTip(SpentObj, constructTooltip(LTime)),
@@ -1902,12 +1954,13 @@ logWorkButtonEvent(_Type, _Id, _Frame, State = #guiState{logWorkDlg = LWDlg,
     wxSpinCtrl:setFocus(HoursObj),
     State.
 
-logWorkCancelEvent(_Type, _Id, _Frame, State = #guiState{logWorkDlg = LWDlg}) ->
-    wxDialog:hide(LWDlg),
-    clearActive(State).
+logWorkCancelEvent(_Type, _Id, _Frame, State) ->
+    eTodoVaultGui:dismiss_work_log(State).
 
-logWorkOkEvent(_Type, _Id, _Frame, State = #guiState{logWorkDlg = LWDlg,
-                                                     user       = User}) ->
+logWorkOkEvent(_Type, _Id, _Frame, State) ->
+    withWorkLogTask(fun saveWorkLog/3, State).
+
+saveWorkLog(Uid, _Todo, State = #guiState{logWorkDlg = LWDlg, user = User}) ->
     HoursObj   = wxXmlResource:xrcctrl(LWDlg, "workHours",       wxSpinCtrl),
     MinutesObj = wxXmlResource:xrcctrl(LWDlg, "workMinutes",     wxSpinCtrl),
     DateObj    = wxXmlResource:xrcctrl(LWDlg, "workDate",        wxDatePickerCtrl),
@@ -1927,26 +1980,19 @@ logWorkOkEvent(_Type, _Id, _Frame, State = #guiState{logWorkDlg = LWDlg,
     ShowInTL   = wxCheckBox:isChecked(TLCheckB),
 
     {Date, _}  = DateTime,
-    {ETodo, _} = State#guiState.activeTodo,
-    Uid        = ETodo#etodo.uid,
 
     eTodoDB:logWork(User, Uid, Date, Hours, Minutes),
     eTodoDB:saveTime(Uid, Estimate, Remaining),
     eTodoDB:saveWorkDesc(Uid, Desc, ShowInWL, ShowInTL),
 
-    wxDialog:hide(LWDlg),
-    clearActive(State).
+    eTodoVaultGui:dismiss_work_log(State).
 
-workDateEvent(Type, Id, Frame, State) ->
-    logWorkButtonEvent(Type, Id, Frame, State).
+workDateEvent(_Type, _Id, _Frame, State) ->
+    withWorkLogTask(fun populateWorkLog/3, State).
 
 workLogStartDateEvent(_Type, _Id, _Frame, State) ->
     eGuiFunctions:generateWorkLog(State).
 
-clearActive(State=#guiState{activeTodo = {_, -1}}) ->
-    State#guiState{activeTodo = {undefined, -1}};
-clearActive(State) ->
-    State.
 %%====================================================================
 %% About
 %%====================================================================
@@ -2450,9 +2496,9 @@ setAvatarMenuItemEvent(_Type, _Id, _Frame, State = #guiState{user = User}) ->
             CustomPortrait2 = getRootDir() ++
                 "/www/priv/Icons/portrait_" ++ User ++ ".png",
             wxBitmap:saveFile(Bitmap, CustomPortrait2, ?wxBITMAP_TYPE_PNG),
-            userStatusUpdate(State),
-            (catch setPortrait(User, State)),
-            State;
+            Updated = userStatusUpdate(State),
+            (catch setPortrait(User, Updated)),
+            Updated;
         _ ->
             State
     end.
@@ -2882,7 +2928,11 @@ confirmRemoveLinked(State, Frame) ->
 guiEvent(_Type, MenuOption, _Frame,
          State = #guiState{activeTodo = {ETodo, _}, user = User})
   when MenuOption >= ?plugins ->
-    ePluginServer:eMenuEvent(User, MenuOption, ETodo),
+    case is_record(ETodo, etodo) andalso eTodoDB:isProtected(ETodo#etodo.uidDB) of
+        true -> eTodoVaultGui:notify(State#guiState.frame,
+                                   "Plugins cannot access protected tasks.");
+        false -> ePluginServer:eMenuEvent(User, MenuOption, ETodo)
+    end,
     State;
 guiEvent(_Type, ?clearMsg, Frame, State = #guiState{user = User}) ->
     confirmRemove(State, Frame, User, msgEntry, "chat messages");
@@ -3030,15 +3080,21 @@ refreshDescriptionPreview(State) ->
     Obj      = obj("descAreaPreview", State),
     DescObj  = obj("descriptionAreaSTC", State),
     Descript = wxStyledTextCtrl:getText(DescObj),
-    Page     = previewPage(eMd2Html:convert(Descript), DescObj),
+    Page     = previewPage(taskPreview(Descript), DescObj),
     wxWebView:setPage(Obj, unicode:characters_to_list(Page, utf8), "").
 
 refreshCommentPreview(State) ->
     Obj        = obj("commentAreaPreview", State),
     CommentObj = obj("commentAreaSTC",     State),
     Comment    = wxStyledTextCtrl:getText(CommentObj),
-    Page       = previewPage(eMd2Html:convert(Comment), CommentObj),
+    Page       = previewPage(taskPreview(Comment), CommentObj),
     wxWebView:setPage(Obj, unicode:characters_to_list(Page, utf8), "").
+
+taskPreview(Text) ->
+    case eTodoDB:vaultLifetime() > 0 of
+        true -> ["<pre>", mochiweb_html:escape(Text), "</pre>"];
+        false -> eMd2Html:convert(Text)
+    end.
 
 previewPage(Page, Editor) ->
     BackgroundColour = wxStyledTextCtrl:getBackgroundColour(Editor),

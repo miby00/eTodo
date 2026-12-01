@@ -40,6 +40,8 @@
           "ownerLang"          => "Owner:",
           "pasteMenu"          => "Paste task\tShift+Ctrl+V",
           "pluginMenuItem"     => "Plugins",
+          "protectedListsMenuItem" => "Protected lists...",
+          "taskSecretMenuItem" => "Task secret/password...",
           "printMenuItem"      => "Print\tCtrl+P",
           "priorityLang"       => "Priority:",
           "proxyLinkMenu"      => "Make proxy link",

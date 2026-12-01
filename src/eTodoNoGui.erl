@@ -174,31 +174,10 @@ handle_call(_Request, _From, State) ->
              {noreply, NewState :: #guiState{}} |
              {noreply, NewState :: #guiState{}, timeout() | hibernate} |
              {stop, Reason :: term(), NewState :: #guiState{}}).
-handle_cast({todoUpdated, _Sender, Todo = #todo{}},
-            State = #guiState{mode = noGui,
-                              user = User}) ->
-    NewTodo = eTodoDB:newTodo(Todo),
-    eTodoDB:updateTodoNoLocks(Todo),
-    case NewTodo of
-        true ->
-            Row = eTodoDB:getRow(User, ?defTaskList),
-            eTodoDB:addTodo(#userInfo{userName = User,
-                                      uid      = Todo#todo.uid,
-                                      row      = Row,
-                                      parent   = ?defTaskList}, Todo);
-        false ->
-            ok
-    end,
+handle_cast({todoUpdated, User, #todo{}}, State = #guiState{mode = noGui, user = User}) ->
     {noreply, State};
-handle_cast({todoUpdated, _Sender, Todo = #diff{}},
-            State = #guiState{mode = noGui}) ->
-    case eTodoDB:newTodo(Todo) of
-        true ->
-            %% Shouldn't be a diff, this is a removed eTodo, ignore.
-            ok;
-        false ->
-            eTodoDB:updateTodoNoLocks(Todo)
-    end,
+handle_cast({todoUpdated, _Sender, Update}, State = #guiState{mode = noGui, user = User}) ->
+    eTodoDB:applyPeerTodo(User, Update),
     {noreply, State};
 handle_cast({loggedIn, Peer}, State = #guiState{mode = noGui,
                                                 user = User}) ->

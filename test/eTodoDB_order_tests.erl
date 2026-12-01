@@ -21,6 +21,8 @@ setup_mnesia() ->
                      userInfo,
                      [{attributes, record_info(fields, userInfo)},
                       {type, bag}]),
+    {atomic, ok} = mnesia:create_table(
+                     vaultTask, [{attributes, record_info(fields, vaultTask)}]),
     {atomic, _} = mnesia:transaction(
                     fun() ->
                             [mnesia:write(#userInfo{userName = "test",
@@ -46,7 +48,7 @@ check_reordering() ->
     try
         Subject = 'gleam@erlang@process':new_subject(),
         nil = eTodoPush:subscribe("test", Subject),
-        State = {state, [], [], normal},
+        State = {state, [], [], normal, #{}},
         {reply, {atomic, ok}, _DownState} =
             eTodoDB:handle_call({moveDown, "test", 10, 1, 2},
                                 self(), State),

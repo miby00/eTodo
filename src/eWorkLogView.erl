@@ -287,7 +287,8 @@ report_page(Token, Report, DateText, List) ->
                            false -> ?defTaskList
                        end,
             render_report(User, report_name(Report), DateText, ListName,
-                          #{lists => Lists, list => ListName});
+                          #{lists => Lists, list => ListName,
+                            owner => eTodoMistAuth:is_owner(unicode:characters_to_list(User))});
         _ -> {error, <<"invalid_session">>}
     end.
 
@@ -772,23 +773,9 @@ browser_children(Node) -> [browser_content(Node)].
 
 browser_header(Theme) ->
     Report = maps:get(report, Theme, "work-log"),
-    Items = [{"/", "✅", "Tasks", tasks},
-             {"/work-log", "🕒", "Work log", "work-log"},
-             {"/time-log", "⏳", "Time log", "time-log"},
-             {"/schedule", "📅", "Schedule", "schedule"},
-             {"/messages#chat", "💬", "Messages", messages}],
-    ["<header class=\"report-header\"><nav class=\"main-nav\" ",
-     "aria-label=\"Main navigation\">",
-     [nav_item(Href, Icon, Label, current(Report, Name))
-      || {Href, Icon, Label, Name} <- Items],
-     "</nav>", header_form(Report, Theme), "</header>"].
-
-nav_item(Href, Icon, Label, Current) ->
-    ["<a href=\"", Href, "\" title=\"", Label, "\" aria-label=\"", Label,
-     "\"", Current, ">",
-     "<span class=\"nav-icon\" aria-hidden=\"true\">",
-     unicode:characters_to_binary(Icon), "</span>",
-     "<span class=\"nav-label\">", Label, "</span></a>"].
+    Nav = eMessagesView:browser_nav(list_to_binary("/" ++ Report), maps:get(owner, Theme, false)),
+    ["<header class=\"report-header\">", mochiweb_html:to_html(Nav),
+     header_form(Report, Theme), "</header>"].
 
 header_form("work-log", Theme) ->
     {Year, Month, Day} = maps:get(date, Theme,
@@ -827,9 +814,6 @@ user_lists(User) ->
                      _ -> []
                  end,
     [?defTaskList | [Name || Name <- Configured, Name =/= ?defTaskList]].
-
-current(Report, Report) -> " aria-current=\"page\"";
-current(_Report, _Current) -> [].
 
 theme_attributes(#{background := Background, foreground := Foreground,
                    accent := Accent}) ->

@@ -391,6 +391,9 @@ navigation_test() ->
 
     database_fixture() ->
       receive
+        {'$gen_call', From, {vault_call, _, Request}} ->
+          self() ! {'$gen_call', From, Request},
+          database_fixture();
         {'$gen_call', From, {getLoggedWork, _User, {_Year, _Month, Day}}} ->
             Work = [{"42", 1 + Day rem 3, 0}, {"43", 2, 30}, {44, 0, 45}],
           gen_server:reply(From, Work),

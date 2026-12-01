@@ -27,6 +27,93 @@ Key functionality include:
 * Non intrusive reminders
 * Local storage (no central server)
 
+## Protected lists and task secrets
+
+Create a custom list normally, then select **File > Protected lists...** in the
+desktop client to protect it with a separate secret password. Selecting a locked
+list asks for that password. In the web GUI, open **Messages → Protected lists**
+in the section navigation (the padlock on phones). Choose **Tasks** in the
+same navigation to return. The normal web login alone does not unlock a list.
+
+Protection converts existing tasks and all their subtasks in one transaction.
+New tasks and subtasks created in that list are encrypted automatically.
+Protection follows a task even when it also appears in another ordinary list;
+a task cannot belong to two different protected lists. Remove protection
+explicitly before moving a task out of its vault or deleting/renaming the list.
+
+Tasks optionally have a secret/password, independently of their description and
+notes. Existing tasks do not need a new field or a changed peer record format.
+Select **File > Task secret/password...**, or the key icon beside the task title
+on the web, to edit it. It is masked by default, with reveal and copy
+controls. In the web task view, an unlocked list shows its remaining unlock time
+and keeps the quick-add field. Type a description and press Enter to add a task,
+or open **More options / add a secret** to enter a password at creation. The edit
+field starts blank; leaving it blank keeps the existing secret. Use the separate
+**Secret / password** editor to reveal, copy or remove a saved value.
+An empty value in that separate editor removes it. Secret fields are only allowed on protected
+tasks and are never included in the normal task list, search or reports.
+
+Unlocking is specific to the desktop process or web login session, and expires
+after **five minutes**, even if you remain active. Lock manually from the
+protected-list controls. Logout and restart also lock access. Protection changes
+clear the desktop task views and notify connected web views. Locking/unlocking
+clears undo history; protected edits are not added to undo history.
+
+Saving a web edit and its list assignments is atomic. If a move into a
+protected list is refused, the old text, time estimates and assignments remain
+unchanged and the attempted edit is not sent to peers.
+
+Protected tasks cannot be shared or sent to peers, exposed through task links,
+used by task plugin menus, or included in printed/exported reports. Remove
+sharing, active reminders, and linked file/image references before conversion;
+adding these to protected tasks is rejected. Reminders are not supported for
+protected tasks. Descriptions/notes in protected views are displayed as escaped
+text, not active Markdown. Installed plugins and other code running inside the
+same Erlang VM must still be trusted.
+
+The desktop attempts to clear a copied secret after 30 seconds, only if the
+clipboard still contains that value. Browser clipboard access requires HTTPS
+and permission; browser clipboard clearing is not guaranteed. Other programs
+and clipboard-history managers can retain copies.
+
+### Encryption and limitations
+
+Task records, optional secrets, work descriptions and time records are encrypted
+in Mnesia using AES-256-GCM, with a fresh random nonce for each write and
+authenticated record identities. A random 256-bit vault key is wrapped using a
+key derived from the secret password with PBKDF2-HMAC-SHA256 (600,000 iterations,
+independent random 128-bit salt per list). Only the salt, derivation parameters,
+wrapped key and encrypted records are persisted, not the password or its
+derived key. Decrypted keys are held temporarily in memory. New Mnesia backups
+retain the encryption.
+
+List names, task IDs, membership/order and approximate data sizes are not
+hidden. Existing database logs, old backups, linked files and previously shared
+copies are **not retroactively erased** by protection. Use full-disk encryption
+and manage those copies separately. When logged out, **File > Restore database**
+can replace the current records with a compatible full eTodo backup. Restore
+preserves the current table schema and requires the backup to retain every
+existing vault and protected task binding, including deleted-task bindings.
+It rejects mixed plaintext/encrypted task data. A failed check leaves the
+database unchanged; a successful restore locks all vaults and clears undo
+history. Use a separate, fresh database for recovery if an older snapshot
+predates those protections. Only restore trusted backups: these checks are
+not a signature, and ciphertext authentication still requires unlocking.
+
+The web backend decrypts on the eTodo host over HTTPS: this is protection at
+rest, not protection against a compromised running server, malicious
+same-origin scripts, memory inspection, swap or crash dumps. Passwords and
+plaintext necessarily exist briefly in memory; Erlang cannot guarantee
+immediate memory wiping. **A forgotten secret password cannot be recovered.**
+Have an independent security review before relying on this as a password
+manager for important credentials.
+
+Run the storage and HTTPS workflow regression tests with
+`rebar3 eunit --module=eTodoVault_tests` after `make gleam-backend`.
+To include the desktop secret-editor checks, use
+`ETODO_GUI_TESTS=1 xvfb-run -a rebar3 eunit --module=eTodoVault_tests`
+on Linux with Xvfb installed.
+
 ## Installation
 
 eTodo require an Erlang installation with a working wxErlang environment. 
@@ -198,7 +285,8 @@ status, status message and countdown timer, green when Available, red when
 Busy, which can be left open on a screen so others can see when you can answer
 questions. The local account can also change its status (Available, Busy,
 Away) and status message there; the desktop client, if running, follows and
-peers are told. The ⚙ Settings page offers a filter (status,
+peers are told. Open Settings with the ⚙ in the task header.
+The Settings page offers a filter (status,
 priority) and primary/secondary sort settings,
 stored per user in `webSettings`. Task ordering updates live between the desktop
 and web clients, including undo/redo, without discarding open task edits or the

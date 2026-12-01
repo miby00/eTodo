@@ -51,6 +51,9 @@ task_edit_details() ->
         ?assertNotEqual(nomatch, string:find(Policy, "style-src 'self'")),
         ?assertEqual(nomatch, string:find(Policy, "'unsafe-inline'")),
         InitialTree = mochiweb_html:parse(InitialPage),
+        ?assertEqual(not_found, find_element(InitialTree, <<"href">>, <<"/protected">>)),
+        Settings = find_element(InitialTree, <<"href">>, <<"/settings">>),
+        ?assertNotEqual(nomatch, binary:match(node_html(Settings), <<"etodo-header-button">>)),
         OwnCard = find_element(InitialTree, <<"id">>, <<"task-77">>),
         SharedCard = find_element(InitialTree, <<"id">>, <<"task-78">>),
         CompleteCard = find_element(InitialTree, <<"id">>, <<"task-79">>),
@@ -393,6 +396,24 @@ database() ->
 
 database(Todos, Times) ->
     receive
+        {'$gen_call', From, {vault_call, _, Request}} ->
+            self() ! {'$gen_call', From, Request},
+            database(Todos, Times);
+        {'$gen_call', From, {isProtected, _}} ->
+            gen_server:reply(From, false),
+            database(Todos, Times);
+        {'$gen_call', From, vaultLifetime} ->
+            gen_server:reply(From, 0),
+            database(Todos, Times);
+        {'$gen_call', From, {vaultLifetime, _}} ->
+            gen_server:reply(From, 0),
+            database(Todos, Times);
+        {'$gen_call', From, {vaultUnlocked, _, _}} ->
+            gen_server:reply(From, true),
+            database(Todos, Times);
+        {'$gen_call', From, lockVaults} ->
+            gen_server:reply(From, ok),
+            database(Todos, Times);
         {'$gen_call', From, {readUserCfg, "test-user"}} ->
             gen_server:reply(From, #userCfg{userName = "test-user",
                                            lists = ["All tasks"],
@@ -418,6 +439,10 @@ database(Todos, Times) ->
         {'$gen_call', From, {getTodo, Uid}} ->
             gen_server:reply(From, maps:get(Uid, Todos, undefined)),
             database(Todos, Times);
+        {'$gen_call', From, {editTask, "test-user", _, false, Todo = #todo{uid = Uid},
+                             Estimate, Remaining, _Lists, <<>>}} ->
+            gen_server:reply(From, #diff{uid = Uid, diff = []}),
+            database(Todos#{Uid => Todo}, Times#{integer_to_list(Uid) => {Estimate, Remaining}});
         {'$gen_call', From, {updateTodo, Todo = #todo{uid = Uid}}} ->
             gen_server:reply(From, #diff{uid = Uid, diff = []}),
             database(Todos#{Uid => Todo}, Times);

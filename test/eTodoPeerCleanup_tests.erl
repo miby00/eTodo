@@ -52,7 +52,7 @@ check_stale_peer_cleanup() ->
                                 Connection <- Connections],
                             [mnesia:write(Entry) || Entry <- Seen]
                     end),
-    State = {state, [], [], normal},
+    State = {state, [], [], normal, #{}},
     {reply, {atomic, ["stale"]}, State} =
         eTodoDB:handle_call({removeStaleConnections, Cutoff, ["protected"]},
                             self(), State),

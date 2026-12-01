@@ -52,6 +52,9 @@
          getSubTodos/1,
          getTime/1,
          getTodo/1,
+         getPeerTodo/1,
+         applyPeerTodo/2,
+         addPeerTodo/2,
          getTodos/2,
          getTodosSharedWith/2,
          getUsers/0,
@@ -77,6 +80,7 @@
          saveWorkDesc/4,
          updateConnection/1,
          updateTodo/2,
+         editTask/6,
          updateTodoNoDiff/2,
          updateTodoNoLocks/1,
          undo/0,
@@ -84,6 +88,11 @@
 
 %% Exported for unit testing.
 -export([calcDiff/2, applyDiff/2]).
+-export([restoreBackup/1]).
+-export([protectList/3, unlockList/3, unprotectList/2, lockVaults/0,
+         vaultInfo/2, isProtected/1, getSecret/1, saveSecret/2,
+         vaultLifetime/0, vaultLifetime/2, vaultUnlocked/2, revokeVaults/0, format_status/1,
+         addVaultTodo/5, editTask/7]).
 
 %% gen_server callbacks
 -export([init/1,
@@ -112,7 +121,7 @@
 -include_lib("eTodo/include/eTodo.hrl").
 -include_lib("inets/include/mod_auth.hrl").
 
--record(state, {undo = [], redo = [], opType = normal}).
+-record(state, {undo = [], redo = [], opType = normal, vaultKeys = #{}}).
 -record(peerSeen, {userName, lastSeen}).
 
 -import(eTodoUtils, [makeStr/1, toStr/1, toStr/2, col/2, default/2]).
@@ -134,103 +143,195 @@ start_link() ->
 stop() ->
     gen_server:cast(?MODULE, stop).
 
+dbCall(Request) ->
+    case gen_server:call(?MODULE, {vault_call, eTodoVault:context(), Request},
+                         60000) of
+        {error, {vault, Reason}} ->
+            throw({vault_error, Reason});
+        {aborted, Reason} ->
+            throw({vault_error, Reason});
+        Reply -> Reply
+    end.
+
+protectList(User, List, Password) ->
+    case unicode:characters_to_binary(Password) of
+        <<>> -> {error, empty_password};
+        _ ->
+            {Vault, Key} = eTodoVault:prepare(User, List, Password),
+            case dbCall({protectList, Vault, Key}) of
+                ok -> protectionChanged(User), ok;
+                Error -> Error
+            end
+    end.
+
+unlockList(User, List, Password) ->
+    case vaultInfo(User, List) of
+        {protected, Vault = #vault{salt = Salt, iterations = Iterations}} ->
+            Derived = eTodoVault:derive(Password, Salt, Iterations),
+            case eTodoVault:unwrap(Vault, Derived) of
+                {ok, Key} -> dbCall({unlockList, Vault, Key});
+                {error, _} -> {error, incorrect_password}
+            end;
+        unprotected -> {error, not_protected}
+    end.
+
+unprotectList(User, List) ->
+    case dbCall({unprotectList, {User, List}}) of
+        ok -> protectionChanged(User), ok;
+        Error -> Error
+    end.
+
+protectionChanged(User) ->
+    eTodoPush:notify(User, <<"vaults">>),
+    case whereis(eTodo) of
+        undefined -> ok;
+        Pid when Pid =:= self() -> ok;
+        _ -> gen_server:cast(eTodo, protectedListsChanged)
+    end.
+
+lockVaults() ->
+    dbCall(lockVaults).
+
+vaultLifetime() ->
+    dbCall(vaultLifetime).
+
+vaultLifetime(User, List) ->
+    dbCall({vaultLifetime, {User, List}}).
+
+vaultUnlocked(User, List) ->
+    dbCall({vaultUnlocked, User, List}).
+
+revokeVaults() ->
+    dbCall(revokeVaults).
+
+restoreBackup(Path) ->
+    gen_server:call(?MODULE, {restoreBackup, Path}, infinity).
+
+vaultInfo(User, List) ->
+    dbCall({vaultInfo, User, List}).
+
+isProtected(Uid) ->
+    dbCall({isProtected, Uid}).
+
+getSecret(Uid) ->
+    dbCall({getSecret, Uid}).
+
+saveSecret(Uid, Secret) ->
+    dbCall({saveSecret, Uid, unicode:characters_to_binary(Secret)}).
+
+format_status(Status) ->
+    maps:map(fun(_Name, _Value) -> redacted end, Status).
+
 updateConnection(ConCfg) ->
-    gen_server:call(?MODULE, {updateConnection, ConCfg}).
+    dbCall({updateConnection, ConCfg}).
 
 removeConnection(ConCfg) ->
-    gen_server:call(?MODULE, {removeConnection, ConCfg}).
+    dbCall({removeConnection, ConCfg}).
 
 addReminder(AlarmCfg) ->
-    reportsChanged(gen_server:call(?MODULE, {addReminder, AlarmCfg})).
+    reportsChanged(dbCall({addReminder, AlarmCfg})).
 
 addTodo(UserInfo, Todo) when Todo#todo.uid =/= undefined ->
-    reportsChanged(gen_server:call(?MODULE, {addTodo, toList(UserInfo), Todo})).
+    reportsChanged(dbCall({addTodo, toList(UserInfo), Todo})).
+
+addVaultTodo(Info, Todo, Estimate, Remaining, Secret) ->
+    reportsChanged(dbCall({addVaultTodo, Info, Todo, Estimate, Remaining, Secret})).
 
 appendToPage(User, Type, From, To, Html) ->
     gen_server:cast(?MODULE, {appendToPage, User, Type, From, To, Html}).
 
 getMessages(User) ->
-    gen_server:call(?MODULE, {getMessages, User}).
+    dbCall({getMessages, User}).
 
 getMessages(User, Type) ->
-    gen_server:call(?MODULE, {getMessages, User, Type}).
+    dbCall({getMessages, User, Type}).
 
 getMessagesFromOrTo(User, FromOrTo) ->
-    gen_server:call(?MODULE, {getMessagesFromOrTo, User, FromOrTo}).
+    dbCall({getMessagesFromOrTo, User, FromOrTo}).
 
 %% Returns [{Timestamp, Type, From, To, Html}], oldest first.
 getMessageList(User, Types, FromOrTo) ->
-    gen_server:call(?MODULE, {getMessageList, User, Types, FromOrTo}).
+    dbCall({getMessageList, User, Types, FromOrTo}).
 
 %% Returns #{Type => {LatestMs, NewerThanSinceCount}} without unzipping.
 getMessageSummary(User, SinceMs) ->
-    gen_server:call(?MODULE, {getMessageSummary, User, SinceMs}).
+    dbCall({getMessageSummary, User, SinceMs}).
 
 assignLists(User, Uid, Lists) ->
-    gen_server:call(?MODULE, {assignLists, User, Uid, Lists}).
+    dbCall({assignLists, User, Uid, Lists}).
 
 delMessages(User, Type) ->
-    gen_server:call(?MODULE, {delMessages, User, Type}).
+    dbCall({delMessages, User, Type}).
 
 delMessagesFromOrTo(User, FromOrTo) ->
-    gen_server:call(?MODULE, {delMessagesFromOrTo, User, FromOrTo}).
+    dbCall({delMessagesFromOrTo, User, FromOrTo}).
 
 delReminder(AlarmCfg) ->
-    reportsChanged(gen_server:call(?MODULE, {delReminder, AlarmCfg})).
+    reportsChanged(dbCall({delReminder, AlarmCfg})).
 
 delTodo(Uid, User) ->
+    privateOrPublic(Uid, {delTodo, Uid}, fun() -> delPublicTodo(Uid, User) end).
+
+delPublicTodo(Uid, User) ->
     case catch ePeerLock:getLock(Uid, User) of
         {'EXIT', _} ->
             ErrorTxt = io_lib:format("Failed to get lock for task: ~p~n", [Uid]),
             eTodo:systemEntry(system, ErrorTxt);
         _ ->
-            reportsChanged(gen_server:call(?MODULE, {delTodo, Uid})),
+            reportsChanged(dbCall({delTodo, Uid})),
             ePeerLock:releaseLock(Uid, User)
     end.
 
 delTodo(Uid, Parent, User) ->
+    privateOrPublic(Uid, {delTodo, Uid, toList(Parent)},
+                    fun() -> delPublicTodo(Uid, Parent, User) end).
+
+delPublicTodo(Uid, Parent, User) ->
     case catch ePeerLock:getLock(Uid, User) of
         {'EXIT', _} ->
             ErrorTxt = io_lib:format("Failed to get lock for task: ~p~n", [Uid]),
             eTodo:systemEntry(system, ErrorTxt);
         _ ->
             reportsChanged(
-              gen_server:call(?MODULE, {delTodo, Uid, toList(Parent)})),
+              dbCall({delTodo, Uid, toList(Parent)})),
             ePeerLock:releaseLock(Uid, User)
     end.
 
 delTodo(Uid, Parent, User, RemoveAll) ->
+    privateOrPublic(Uid, {delTodo, Uid, toList(Parent), RemoveAll},
+                    fun() -> delPublicTodo(Uid, Parent, User, RemoveAll) end).
+
+delPublicTodo(Uid, Parent, User, RemoveAll) ->
     case catch ePeerLock:getLock(Uid, User) of
         {'EXIT', _} ->
             ErrorTxt = io_lib:format("Failed to get lock for task: ~p~n", [Uid]),
             eTodo:systemEntry(system, ErrorTxt);
         _ ->
             reportsChanged(
-              gen_server:call(?MODULE,
-                              {delTodo, Uid, toList(Parent), RemoveAll})),
+              dbCall({delTodo, Uid, toList(Parent), RemoveAll})),
             ePeerLock:releaseLock(Uid, User)
     end.
 
 getAllTodos() ->
-    gen_server:call(?MODULE, getAllTodos).
+    dbCall(getAllTodos).
 
 getAllUserInfos() ->
-    gen_server:call(?MODULE, getAllUserInfos).
+    dbCall(getAllUserInfos).
 
 getConnections() ->
-    gen_server:call(?MODULE, getConnections).
+    dbCall(getConnections).
 
 getConnection(User) ->
-    gen_server:call(?MODULE, {getConnection, User}).
+    dbCall({getConnection, User}).
 
 updatePeerLastSeen(User, LastSeen) ->
-    gen_server:call(?MODULE, {updatePeerLastSeen, User, LastSeen}).
+    dbCall({updatePeerLastSeen, User, LastSeen}).
 
 removeStaleConnections(Cutoff, ProtectedUsers) ->
-    gen_server:call(?MODULE, {removeStaleConnections, Cutoff, ProtectedUsers}).
+    dbCall({removeStaleConnections, Cutoff, ProtectedUsers}).
 
 getColumns(User) ->
-    gen_server:call(?MODULE, {getColumns, User}).
+    dbCall({getColumns, User}).
 
 getETodos(User, List, Filter, SearchText, Cfg) ->
     getETodos(User, List, Filter, SearchText, Cfg, undefined).
@@ -240,88 +341,87 @@ getETodos(User, List, Filter, SearchText, Cfg) ->
 getETodos(User, ?defInbox, Filter, SearchText, Cfg, Keep) ->
     getETodos(User, ?defTaskList, [?assigned | Filter], SearchText, Cfg, Keep);
 getETodos(User, List, Filter, SearchText, Cfg, undefined) ->
-    gen_server:call(?MODULE, {getETodos, User, List, Filter, SearchText, Cfg});
+    dbCall({getETodos, User, List, Filter, SearchText, Cfg});
 getETodos(User, List, Filter, SearchText, Cfg, Keep) ->
-    gen_server:call(?MODULE, {getETodos, User, List, Filter, SearchText, Cfg,
+    dbCall({getETodos, User, List, Filter, SearchText, Cfg,
                               Keep}).
 
 %% Number of tasks in a list, without filter.
 countTodos(User, ?defInbox) ->
     length(getETodos(User, ?defInbox, [], "", undefined));
 countTodos(User, List) ->
-    gen_server:call(?MODULE, {countTodos, User, List}).
+    dbCall({countTodos, User, List}).
 
 getLists(User, Uid) ->
-    gen_server:call(?MODULE, {getLists, User, Uid}).
+    dbCall({getLists, User, Uid}).
 
 getWorkDesc(Uid) ->
-    gen_server:call(?MODULE, {getWorkDesc, Uid}).
+    dbCall({getWorkDesc, Uid}).
 
 getWorkDescAll(Uid) ->
-    gen_server:call(?MODULE, {getWorkDescAll, Uid}).
+    dbCall({getWorkDescAll, Uid}).
 
 getTime(Uid) ->
-    gen_server:call(?MODULE, {getTime, Uid}).
+    dbCall({getTime, Uid}).
 
 getLoggedWork(User, Uid, Date) ->
-    gen_server:call(?MODULE, {getLoggedWork, User, Uid, Date}).
+    dbCall({getLoggedWork, User, Uid, Date}).
 
 getLoggedWork(User, Date) ->
-    gen_server:call(?MODULE, {getLoggedWork, User, Date}).
+    dbCall({getLoggedWork, User, Date}).
 
 getAllLoggedWork(Uid) ->
-    gen_server:call(?MODULE, {getAllLoggedWork, Uid}).
+    dbCall({getAllLoggedWork, Uid}).
 
 getAllLoggedWorkInt(Uid) ->
-    gen_server:call(?MODULE, {getAllLoggedWorkInt, Uid}).
+    dbCall({getAllLoggedWorkInt, Uid}).
 
 getAllLoggedWorkDate(Uid) ->
-    gen_server:call(?MODULE, {getAllLoggedWorkDate, Uid}).
+    dbCall({getAllLoggedWorkDate, Uid}).
 
 getReminder(User, Uid) ->
-    gen_server:call(?MODULE, {getReminder, User, Uid}).
+    dbCall({getReminder, User, Uid}).
 
 getReminders(User) ->
-    gen_server:call(?MODULE, {getReminders, User}).
+    dbCall({getReminders, User}).
 
 getRow(User, List) ->
-    gen_server:call(?MODULE, {getRow, User, toList(List)}).
+    dbCall({getRow, User, toList(List)}).
 
 getTodo(Uid) ->
-    gen_server:call(?MODULE, {getTodo, Uid}).
+    dbCall({getTodo, Uid}).
 
 getTodos(User, List) ->
-    gen_server:call(?MODULE, {getTodos, User, toList(List)}).
+    dbCall({getTodos, User, toList(List)}).
 
 getTodosSharedWith(User1, User2) ->
-    gen_server:call(?MODULE, {getTodosSharedWith, User1, User2}).
+    dbCall({getTodosSharedWith, User1, User2}).
 
 getUsers() ->
-    gen_server:call(?MODULE, getUsers).
+    dbCall(getUsers).
 
 getSubTodos(Uid) ->
-    gen_server:call(?MODULE, {getSubTodos, Uid}).
+    dbCall({getSubTodos, Uid}).
 
 hasSubTodo(Uid) ->
-    gen_server:call(?MODULE, {hasSubTodo, Uid}).
+    dbCall({hasSubTodo, Uid}).
 
 insertTodo(UserInfo, Todo) ->
     reportsChanged(
-      gen_server:call(?MODULE, {insertTodo, toList(UserInfo), Todo})).
+      dbCall({insertTodo, toList(UserInfo), Todo})).
 
 logWork(User, Uid, Date, Hours, Minutes) ->
     reportsChanged(
-      gen_server:call(?MODULE, {logWork, User, Uid, Date, Hours, Minutes})).
+      dbCall({logWork, User, Uid, Date, Hours, Minutes})).
 
 moveUp(User, Parent, Uid1, Uid2) ->
-    gen_server:call(?MODULE, {moveUp, User, toList(Parent), Uid1, Uid2}).
+    dbCall({moveUp, User, toList(Parent), Uid1, Uid2}).
 
 moveDown(User, Parent, Uid1, Uid2) ->
-    gen_server:call(?MODULE, {moveDown, User, toList(Parent), Uid1, Uid2}).
+    dbCall({moveDown, User, toList(Parent), Uid1, Uid2}).
 
 moveTo(User, Parent, Uid, BeforeUid) ->
-    gen_server:call(?MODULE,
-                    {moveTo, User, toList(Parent), Uid, BeforeUid}).
+    dbCall({moveTo, User, toList(Parent), Uid, BeforeUid}).
 
 newTodo(#todo{uid = Uid}) ->
     (getTodo(Uid) == undefined);
@@ -329,33 +429,33 @@ newTodo(#diff{uid = Uid}) ->
     (getTodo(Uid) == undefined).
 
 readListCfg(UserName, ColumnName, Key) ->
-    gen_server:call(?MODULE, {readListCfg, UserName, ColumnName, Key}).
+    dbCall({readListCfg, UserName, ColumnName, Key}).
 
 readListCfg(UserName, Key) ->
-    gen_server:call(?MODULE, {readListCfg, UserName, Key}).
+    dbCall({readListCfg, UserName, Key}).
 
 readUserCfg(UserName) ->
-    gen_server:call(?MODULE, {readUserCfg, UserName}).
+    dbCall({readUserCfg, UserName}).
 
 moveTodosToTaskList(User, ToList, FromLists) ->
-    gen_server:call(?MODULE, {moveTodosToTaskList, User, ToList, FromLists}).
+    dbCall({moveTodosToTaskList, User, ToList, FromLists}).
 
 saveListCfg(UserName, ColumnName, Key, Value) ->
-    gen_server:call(?MODULE, {saveListCfg, UserName, ColumnName, Key, Value}).
+    dbCall({saveListCfg, UserName, ColumnName, Key, Value}).
 
 saveListCfg(UserName, Key, Value) ->
-    gen_server:call(?MODULE, {saveListCfg, UserName, Key, Value}).
+    dbCall({saveListCfg, UserName, Key, Value}).
 
 saveUserCfg(UserCfg) ->
-    gen_server:call(?MODULE, {saveUserCfg, UserCfg}).
+    dbCall({saveUserCfg, UserCfg}).
 
 saveWorkDesc(Uid, Desc, ShowInWL, ShowInTL) ->
     reportsChanged(
-      gen_server:call(?MODULE, {saveWorkDesc, Uid, Desc, ShowInWL, ShowInTL})).
+      dbCall({saveWorkDesc, Uid, Desc, ShowInWL, ShowInTL})).
 
 saveTime(Uid, Estimate, Remaining) ->
     reportsChanged(
-      gen_server:call(?MODULE, {saveTime, Uid, Estimate, Remaining})).
+      dbCall({saveTime, Uid, Estimate, Remaining})).
 
 %% Lets the GUI reload the visible Work log, Time log or Schedule.
 reportsChanged(Result) ->
@@ -363,21 +463,72 @@ reportsChanged(Result) ->
     eTodoPush:broadcast(<<"reports">>),
     Result.
 
+%% Conflict resolution must not recreate a removed task or use a GUI vault grant.
 updateTodoNoDiff(User, Todo = #todo{sharedWith = Users}) ->
     Users2 = default(Users, []),
     case catch ePeerLock:getLocks(Todo#todo.uid, User, Users2) of
         {'EXIT', _} ->
             ErrorTxt = io_lib:format("Failed to get lock for task: ~p~n",
                                      [Todo#todo.uid]),
-            eTodo:systemEntry(system, ErrorTxt);
+            eTodo:systemEntry(system, ErrorTxt),
+            ignored;
         _ ->
-            reportsChanged(gen_server:call(?MODULE, {updateTodo, Todo})),
-            ePeerEM:todoUpdated(User, Users2, Todo),
-            ePeerLock:releaseLocks(Todo#todo.uid, User, Users2)
+            try peerWrite(User, Todo, existing) of
+                {updated, Todo} = Result ->
+                    notifyPeers(User, Users2, Todo),
+                    Result;
+                ignored -> ignored
+            after ePeerLock:releaseLocks(Todo#todo.uid, User, Users2)
+            end
+    end.
+
+getPeerTodo(Uid) ->
+    gen_server:call(?MODULE, {getPeerTodo, Uid}, 60000).
+
+applyPeerTodo(User, Update) ->
+    peerWrite(User, Update, upsert).
+
+addPeerTodo(User, Todo) ->
+    peerWrite(User, Todo, new).
+
+peerWrite(User, Update, Mode) ->
+    case gen_server:call(?MODULE, {peerWrite, User, Update, Mode}, 60000) of
+        ignored -> ignored;
+        Result -> reportsChanged(Result)
     end.
 
 updateTodo(User, Todo = #todo{sharedWith = Users})
   when Todo#todo.uid =/= undefined ->
+    privateOrPublic(Todo#todo.uid, {updateTodo, Todo},
+                    fun() -> updatePublicTodo(User, Todo, Users) end).
+
+editTask(User, Original, Todo,
+         Estimate, Remaining, Lists) ->
+    editTask(User, Original, Todo, Estimate, Remaining, Lists, <<>>).
+
+editTask(User, Original = #todo{uid = Uid, sharedWith = Shares}, Todo,
+         Estimate, Remaining, Lists, Secret) ->
+    Private = isProtected(Uid),
+    Request = {editTask, User, Original, Private, Todo, Estimate, Remaining, Lists, Secret},
+    case Private of
+        true -> reportsChanged(dbCall(Request));
+        false ->
+            Users = default(Shares, []),
+            case catch ePeerLock:getLocks(Uid, User, Users) of
+                ok ->
+                    try
+                        case reportsChanged(dbCall(Request)) of
+                            private -> ok;
+                            #diff{diff = []} -> ok;
+                            Diff -> notifyPeers(User, Users, Diff)
+                        end
+                    after ePeerLock:releaseLocks(Uid, User, Users)
+                    end;
+                _ -> throw({vault_error, task_lock_failed})
+            end
+    end.
+
+updatePublicTodo(User, Todo, Users) ->
     Users2 = default(Users, []),
     case catch ePeerLock:getLocks(Todo#todo.uid, User, Users2) of
         {'EXIT', _} ->
@@ -385,34 +536,47 @@ updateTodo(User, Todo = #todo{sharedWith = Users})
                                      [Todo#todo.uid]),
             eTodo:systemEntry(system, ErrorTxt);
         _ ->
-            Diff = reportsChanged(gen_server:call(?MODULE, {updateTodo, Todo})),
+            Diff = reportsChanged(dbCall({updateTodo, Todo})),
             case Diff of
                 #diff{diff = []} ->
                     %% No difference, do not send todoUpdated signal.
                     ok;
                 _ ->
                     %% Calculated diff, send to other peer.
-                    ePeerEM:todoUpdated(User, Users2, Diff)
+                    notifyPeers(User, Users2, Diff)
             end,
             ePeerLock:releaseLocks(Todo#todo.uid, User, Users2)
     end.
 
+privateOrPublic(Uid, Request, Public) ->
+    case isProtected(Uid) of
+        true -> reportsChanged(dbCall(Request));
+        false -> Public()
+    end.
+
 updateTodoNoLocks(Todo) when Todo#todo.uid =/= undefined ->
-    reportsChanged(gen_server:call(?MODULE, {updateTodo, Todo}));
+    reportsChanged(dbCall({updateTodo, Todo}));
 updateTodoNoLocks(Todo) when Todo#diff.uid =/= undefined ->
-    reportsChanged(gen_server:call(?MODULE, {updateTodo, Todo})).
+    reportsChanged(dbCall({updateTodo, Todo})).
+
+notifyPeers(User, Users, Todo) ->
+    Uid = element(2, Todo),
+    case isProtected(Uid) of
+        true -> ok;
+        false -> ePeerEM:todoUpdated(User, Users, Todo)
+    end.
 
 clearUndo() ->
-    gen_server:call(?MODULE, clearUndo).
+    dbCall(clearUndo).
 
 undo() ->
-    reportsChanged(gen_server:call(?MODULE, undo)).
+    reportsChanged(dbCall(undo)).
 
 undoStatus() ->
-    gen_server:call(?MODULE, undoStatus).
+    dbCall(undoStatus).
 
 redo() ->
-    reportsChanged(gen_server:call(?MODULE, redo)).
+    reportsChanged(dbCall(redo)).
 
 appendColumn(Table) ->
     appendColumns(Table, [undefined]).
@@ -446,6 +610,10 @@ recordInfo(logWork)     -> record_info(fields, logWork);
 recordInfo(logTime)     -> record_info(fields, logTime);
 recordInfo(workDesc)    -> record_info(fields, workDesc);
 recordInfo(messages)    -> record_info(fields, messages);
+recordInfo(vault)       -> record_info(fields, vault);
+recordInfo(vaultTask)   -> record_info(fields, vaultTask);
+recordInfo(vaultData)   -> record_info(fields, vaultData);
+recordInfo(taskSecret)  -> record_info(fields, taskSecret);
 recordInfo(httpd_user)  -> record_info(fields, httpd_user);
 recordInfo(httpd_group) -> record_info(fields, httpd_group).
 
@@ -464,12 +632,14 @@ recordInfo(httpd_group) -> record_info(fields, httpd_group).
 %%                     {stop, Reason}
 %% @end
 %%--------------------------------------------------------------------
+databaseTables() ->
+    [todo, userInfo, conCfg, peerSeen, userCfg, logWork, logTime,
+                      workDesc, listCfg, alarmCfg, httpd_user, httpd_group,
+                      messages, vault, vaultTask, vaultData, taskSecret].
+
 init([]) ->
     ExistingTables = mnesia:system_info(tables),
-    TablesToCreate = [todo, userInfo, conCfg, peerSeen, userCfg, logWork, logTime,
-                      workDesc, listCfg, alarmCfg, httpd_user, httpd_group,
-                      messages],
-
+    TablesToCreate = databaseTables(),
     PDlg = createProgressDialog(),
     createTables(ExistingTables, [schema]),
     waitForTables(TablesToCreate, PDlg, 0),
@@ -479,6 +649,7 @@ init([]) ->
         {atomic, ok} ->
             checkAndRepair(),
             protectWebPasswords(),
+            {ok, _} = mnesia:subscribe({table, vaultTask, simple}),
             updateProgressDialog(PDlg, 30),
             {ok, #state{}};
         {aborted, Reason} ->
@@ -519,7 +690,7 @@ migratePeerLastSeen() ->
                            UpdateTime =/= configured ->
                         case mnesia:read(peerSeen, User, write) of
                             [] ->
-                                mnesia:write(#peerSeen{userName = User,
+                                eTodoVault:write(#peerSeen{userName = User,
                                                        lastSeen = UpdateTime});
                             _ ->
                                 ok
@@ -662,7 +833,7 @@ protectWebPassword(UserCfg = #userCfg{userName = User, webPassword = Pwd}) ->
         UserCfg2 ->
             logger:notice("eTodo: hashed the plain text web password "
                           "of ~ts", [User]),
-            mnesia:transaction(fun() -> mnesia:write(UserCfg2) end)
+            mnesia:transaction(fun() -> eTodoVault:write(UserCfg2) end)
     end.
 
 protectUserCfg(UserCfg = #userCfg{webPassword = Pwd}) ->
@@ -704,7 +875,7 @@ checkAndRepair(User, [UserInfo|Rest], Row) ->
             mnesia:transaction(
               fun() ->
                       delete_object(UserInfo),
-                      mnesia:write(UserInfo2)
+                      eTodoVault:write(UserInfo2)
               end);
         undefined ->
             %% Table has duplicates of same uid in same list.
@@ -730,6 +901,132 @@ checkAndRepair(User, [UserInfo|Rest], Row) ->
 %%                                   {stop, Reason, State}
 %% @end
 %%--------------------------------------------------------------------
+handle_call({vault_call, Context, Request}, From,
+            State = #state{vaultKeys = Keys}) ->
+    Now = erlang:monotonic_time(second),
+    LiveKeys = maps:filter(fun(_, {_, Until}) -> Until > Now end, Keys),
+    Access = maps:from_list([{Id, Key} ||
+                              {{Session, Id}, {Key, _}} <- maps:to_list(LiveKeys),
+                              Session =:= Context]),
+    put(etodo_vault_access, Access),
+    put(etodo_vault_request_context, Context),
+    try
+        {atomic, ok} = mnesia:transaction(fun() -> guardVaultRequest(Request) end),
+        handle_call(Request, From, State#state{vaultKeys = LiveKeys})
+    catch
+        throw:{aborted, Reason} ->
+            {reply, {error, {vault, Reason}}, State#state{vaultKeys = LiveKeys}};
+        error:{badmatch, {aborted, Reason}} ->
+            {reply, {error, {vault, Reason}}, State#state{vaultKeys = LiveKeys}}
+    after
+        erase(etodo_vault_access),
+        erase(etodo_vault_request_context)
+    end;
+handle_call({vaultInfo, User, List}, _From, State) ->
+    Reply = case read(vault, {User, List}) of
+                undefined -> unprotected;
+                Vault -> {protected, Vault}
+            end,
+    {reply, Reply, State};
+handle_call({vaultUnlocked, User, List}, _From, State) ->
+    Access = get(etodo_vault_access),
+    Reply = read(vault, {User, List}) =:= undefined orelse
+            maps:is_key({User, List}, Access),
+    {reply, Reply, State};
+handle_call({protectList, Vault = #vault{id = {User, List} = Id}, Key},
+            _From, State) ->
+    Cfg = read(userCfg, User),
+    Valid = case Cfg of
+                #userCfg{lists = Lists} when is_list(Lists) ->
+                    lists:member(List, Lists) andalso List =/= ?defTaskList
+                        andalso List =/= ?defInbox;
+                _ -> false
+            end,
+    Result = case Valid of
+                 true -> mnesia:transaction(fun() -> eTodoVault:protect(Vault, Key) end);
+                 false -> {aborted, invalid_list}
+             end,
+    case Result of
+        {atomic, ok} ->
+            {reply, ok, grantVault(Id, Key, State)};
+        {aborted, Reason} -> {reply, {error, Reason}, State}
+    end;
+handle_call({unlockList, Vault = #vault{id = Id}, Key}, _From, State) ->
+    case read(vault, Id) of
+        Vault -> {reply, ok, grantVault(Id, Key, State)};
+        _ -> {reply, {error, vault_changed}, State}
+    end;
+handle_call({unprotectList, Id}, _From, State) ->
+    case mnesia:transaction(fun() -> eTodoVault:unprotect(Id) end) of
+        {atomic, ok} ->
+            Keys = maps:filter(fun({_, V}, _) -> V =/= Id end,
+                               State#state.vaultKeys),
+            {reply, ok, State#state{vaultKeys = Keys, undo = [], redo = []}};
+        {aborted, Reason} -> {reply, {error, Reason}, State}
+    end;
+handle_call(lockVaults, _From, State) ->
+    Context = get(etodo_vault_request_context),
+    Keys = maps:filter(fun({Session, _}, _) -> Session =/= Context end,
+                       State#state.vaultKeys),
+    {reply, ok, State#state{vaultKeys = Keys, undo = [], redo = []}};
+handle_call({restoreBackup, Path}, From, State) ->
+    case eTodoRestore:restore(Path, databaseTables()) of
+        ok -> handle_call(revokeVaults, From, State);
+        {error, _} = Error -> {reply, Error, State}
+    end;
+handle_call(revokeVaults, _From, State) ->
+    eTodoPush:broadcast(<<"vaults">>),
+    {reply, ok, State#state{vaultKeys = #{}, undo = [], redo = []}};
+handle_call(vaultLifetime, _From, State = #state{vaultKeys = Keys}) ->
+    Context = get(etodo_vault_request_context),
+    Remaining = [Until - erlang:monotonic_time(second) ||
+                    {{Session, _}, {_, Until}} <- maps:to_list(Keys),
+                    Session =:= Context],
+    Lifetime = case Remaining of [] -> 0; _ -> max(0, lists:min(Remaining)) end,
+    {reply, Lifetime, State};
+handle_call({vaultLifetime, Id}, _From, State = #state{vaultKeys = Keys}) ->
+    Remaining = case maps:find({get(etodo_vault_request_context), Id}, Keys) of
+                    {ok, {_, Until}} -> max(0, Until - erlang:monotonic_time(second));
+                    error -> 0
+                end,
+    {reply, Remaining, State};
+handle_call({isProtected, Uid}, _From, State) ->
+    {atomic, Reply} = mnesia:transaction(fun() -> eTodoVault:protected(Uid) end),
+    {reply, Reply, State};
+handle_call({getSecret, Uid}, _From, State) ->
+    case read(todo, Uid) of
+        #todo{} ->
+            Reply = case read(taskSecret, Uid) of
+                        #taskSecret{value = Value} -> {ok, Value};
+                        undefined -> {ok, <<>>}
+                    end,
+            {reply, Reply, State};
+        _ -> {reply, {error, vault_locked}, State}
+    end;
+handle_call({saveSecret, Uid, Value}, _From, State) ->
+    Result = mnesia:transaction(fun() ->
+        case eTodoVault:task_vault(Uid) of
+            undefined -> mnesia:abort(secret_requires_protected_task);
+            _ ->
+                eTodoVault:key(eTodoVault:task_vault(Uid)),
+                case eTodoVault:read(todo, Uid) of
+                    [] -> mnesia:abort(task_not_found);
+                    [_] -> ok
+                end,
+                case Value of
+                    <<>> ->
+                        [eTodoVault:delete(R) ||
+                            R <- eTodoVault:read(taskSecret, Uid)];
+                    _ -> eTodoVault:write(#taskSecret{uid = Uid, value = Value})
+                end,
+                ok
+        end
+    end),
+    Reply = case Result of
+                {atomic, ok} -> ok;
+                {aborted, Reason} -> {error, Reason}
+            end,
+    {reply, Reply, State#state{undo = [], redo = []}};
 handle_call({updateConnection, #conCfg{userName = ""}}, _From, State) ->
     {reply, ok, State};
 handle_call({updateConnection, #conCfg{userName = undefined}}, _From, State) ->
@@ -745,7 +1042,7 @@ handle_call({updateConnection, ConCfg}, _From, State) ->
                                                  OldCfg#conCfg.port),
                             updateTime = default(ConCfg#conCfg.updateTime,
                                                  OldCfg#conCfg.updateTime)},
-    Result = mnesia:transaction(fun() -> mnesia:write(ConCfg2) end),
+    Result = mnesia:transaction(fun() -> eTodoVault:write(ConCfg2) end),
     {reply, Result, State};
 handle_call({removeConnection, #conCfg{userName = UserName}}, _From, State) ->
     Result = mnesia:transaction(
@@ -757,7 +1054,7 @@ handle_call({removeConnection, #conCfg{userName = UserName}}, _From, State) ->
 handle_call({updatePeerLastSeen, User, LastSeen}, _From, State) ->
     Result = mnesia:transaction(
                fun() ->
-                       mnesia:write(#peerSeen{userName = User,
+                       eTodoVault:write(#peerSeen{userName = User,
                                               lastSeen = LastSeen})
                end),
     {reply, Result, State};
@@ -779,10 +1076,59 @@ handle_call(Event = {assignLists, User, Uid, Lists}, _From, State) ->
     {Result, UndoInfo} = doAssignLists(User, Uid, Lists),
     State2 = addToUndo({Event, {undoAssignLists, User, Uid, UndoInfo}}, State),
     {reply, Result, State2};
+handle_call({addVaultTodo, Info = #userInfo{userName = User, parent = List},
+             Todo = #todo{uid = Uid}, Estimate, Remaining, Secret}, _From, State) ->
+    {atomic, ok} = mnesia:transaction(fun() ->
+        eTodoVault:key({User, List}),
+        case writeTodo(Info, Todo) of
+            {atomic, ok} -> ok;
+            {aborted, Reason} -> mnesia:abort(Reason)
+        end,
+        case eTodoVault:task_vault(Uid) of
+            {User, List} -> ok;
+            _ -> mnesia:abort(secret_requires_protected_task)
+        end,
+        eTodoVault:write(#logTime{uid = integer_to_list(Uid),
+                                  timeEstimate = Estimate, timeRemaining = Remaining}),
+        writeOptionalSecret(Uid, Secret)
+    end),
+    {reply, ok, State};
+handle_call({editTask, User, Original, Private, Todo = #todo{uid = Uid},
+             Estimate, Remaining, Lists, Secret}, _From, State) ->
+    {atomic, {Result, State2}} = mnesia:transaction(fun() ->
+        guardVaultRequest({updateTodo, Todo}),
+        case {eTodoVault:read(todo, Uid), eTodoVault:protected(Uid)} of
+            {[Original], Private} -> ok;
+            _ -> mnesia:abort(task_changed)
+        end,
+        Assignment = editAssignments(User, Uid, Lists),
+        writeOptionalSecret(Uid, Secret),
+        eTodoVault:write(Todo),
+        eTodoVault:write(#logTime{uid = integer_to_list(Uid),
+                                  timeEstimate = Estimate, timeRemaining = Remaining}),
+        case eTodoVault:protected(Uid) of
+            true when not Private -> {private, State#state{undo = [], redo = []}};
+            true -> {private, State};
+            false ->
+                Diff = calcDiff(Todo, Original),
+                Updated = case Diff of
+                    #diff{diff = []} -> State;
+                    _ -> addToUndo({{updateTodo, Todo},
+                                    {updateTodo, calcDiff(Original, Todo)}}, State)
+                end,
+                case Assignment of
+                    unchanged -> {Diff, Updated};
+                    {Chosen, Old} ->
+                        {Diff, addToUndo({{assignLists, User, Uid, Chosen},
+                                          {undoAssignLists, User, Uid, Old}}, Updated)}
+                end
+        end
+    end),
+    {reply, Result, State2};
 handle_call({delMessages, User, Type}, _From, State) ->
     Messages = match(#messages{userName = User, type = Type, _ = '_'}),
     DelFun   = fun() ->
-                       [mnesia:delete_object(Message) || Message <- Messages]
+                       [eTodoVault:delete(Message) || Message <- Messages]
                end,
     Result   = mnesia:transaction(DelFun),
     eTodoPush:messages_changed(User, Type),
@@ -791,7 +1137,7 @@ handle_call({delMessagesFromOrTo, User, FromOrTo}, _From, State) ->
     Result1  = match(#messages{userName = User, type = msgEntry, _ = '_'}),
     Messages = filterMessages(FromOrTo, Result1),
     DelFun   = fun() ->
-                       [mnesia:delete_object(Message) || Message <- Messages]
+                       [eTodoVault:delete(Message) || Message <- Messages]
                end,
     Result   = mnesia:transaction(DelFun),
     eTodoPush:messages_changed(User, msgEntry),
@@ -812,8 +1158,7 @@ handle_call(Event = {delTodo, Uid, Parent, RemoveAll}, _From, State) ->
     State2 = addToUndo({Event, {undoDelTodo, UndoInfo}}, State),
     {reply, Result, State2};
 handle_call(getAllTodos, _From, State) ->
-    Result = match(#todo{_ = '_'}),
-    {reply, Result, State};
+    {reply, publicTodos(), State};
 handle_call(getAllUserInfos, _From, State) ->
     Result = match(#userInfo{_ = '_'}),
     {reply, Result, State};
@@ -870,7 +1215,8 @@ handle_call({getETodos, User, Parent, Filter, SearchText, Cfg, Keep},
             false ->
                 Result2
         end,
-    Result4 = [makeETodo(Uid, User, Cols) || #userInfo{uid = Uid} <- Result3],
+    Result4 = [E || #userInfo{uid = Uid} <- Result3,
+                    E <- [makeETodo(Uid, User, Cols)], E =/= undefined],
     Kept    = [ETodo || ETodo = #etodo{uidDB = KUid} <- Result4, KUid =:= Keep],
     Result5 = lists:filter(fun(ETodo) ->
                                    filter(ETodo, Filter)
@@ -912,16 +1258,16 @@ handle_call({getAllLoggedWorkDate, Uid}, _From, State) ->
                                                  (Work#logWork.hours + Work#logWork.minutes) =/= 0],
     {reply, Result, State};
 handle_call({getWorkDesc, Uid}, _From, State) ->
-    Result = default(matchOne(#workDesc{uid = Uid, _ = '_'}), #workDesc{}),
+    Result = default(read(workDesc, Uid), #workDesc{}),
     {reply, Result#workDesc.shortDesc, State};
 handle_call({getWorkDescAll, Uid}, _From, State) ->
-    Result = default(matchOne(#workDesc{uid = Uid, _ = '_'}), #workDesc{}),
+    Result = default(read(workDesc, Uid), #workDesc{}),
     #workDesc{showInWorkLog = ShowInWorkLog,
               showInTimeLog = ShowInTimeLog,
               shortDesc     = ShortDescription} = Result,
     {reply, {ok, ShortDescription, ShowInWorkLog, ShowInTimeLog}, State};
 handle_call({getTime, Uid}, _From, State) ->
-    Result = default(matchOne(#logTime{uid = Uid, _ = '_'}), #logTime{}),
+    Result = default(read(logTime, Uid), #logTime{}),
     {reply, {default(Result#logTime.timeEstimate, 0),
              default(Result#logTime.timeRemaining, 0)}, State};
 handle_call({getMessages, User}, _From, State) ->
@@ -975,7 +1321,7 @@ handle_call({getMessageSummary, User, Since}, _From, State) ->
 handle_call({saveWorkDesc, Uid, WorkDesc, ShowInWorkLog, ShowInTimeLog},
             _From, State) ->
     TS = fun() ->
-                 mnesia:write(#workDesc{uid           = Uid,
+                 eTodoVault:write(#workDesc{uid           = Uid,
                                         shortDesc     = WorkDesc,
                                         showInTimeLog = ShowInTimeLog,
                                         showInWorkLog = ShowInWorkLog})
@@ -984,7 +1330,7 @@ handle_call({saveWorkDesc, Uid, WorkDesc, ShowInWorkLog, ShowInTimeLog},
     {reply, Result, State};
 handle_call({saveTime, Uid, Estimate, Remaining}, _From, State) ->
     TS = fun() ->
-                 mnesia:write(#logTime{uid           = Uid,
+                 eTodoVault:write(#logTime{uid           = Uid,
                                        timeEstimate  = Estimate,
                                        timeRemaining = Remaining})
          end,
@@ -1017,16 +1363,34 @@ handle_call({getRow, User, List}, _From, State) ->
 handle_call({getTodo, Uid}, _From, State) ->
     Result = read(todo, Uid),
     {reply, Result, State};
+handle_call({getPeerTodo, Uid}, _From, State) ->
+    {atomic, Result} = mnesia:transaction(fun() ->
+        case eTodoVault:protected(Uid) of
+            true -> undefined;
+            false ->
+                case mnesia:read(todo, Uid) of
+                    [Todo] -> Todo;
+                    [] -> undefined
+                end
+        end
+    end),
+    {reply, Result, State};
+handle_call({peerWrite, User, Update, Mode}, _From, State) ->
+    case mnesia:transaction(fun() -> writePeerTodo(User, Update, Mode) end) of
+        {atomic, {changed, Result, Undo}} -> {reply, Result, addToUndo(Undo, State)};
+        {atomic, Result} -> {reply, Result, State};
+        {aborted, _} -> {reply, ignored, State}
+    end;
 handle_call({getTodos, User, Parent}, _From, State) ->
     Result  = match(#userInfo{userName = User,
                               parent   = Parent,
                               _        = '_'}),
     Result2 = lists:keysort(#userInfo.row, Result),
-    Result3 = [read(todo, Uid) || #userInfo{uid = Uid} <- Result2],
+    Result3 = [T || #userInfo{uid = Uid} <- Result2,
+                    T <- [read(todo, Uid)], T =/= undefined],
     {reply, Result3, State};
 handle_call({getTodosSharedWith, User1, User2}, _From, State) ->
-    Result1 = match(#todo{_ = '_'}),
-    Result2 = getTodosSharedWith(User1, User2, Result1),
+    Result2 = getTodosSharedWith(User1, User2, publicTodos()),
     {reply, Result2, State};
 handle_call(getUsers, _From, State) ->
     Result1 = match(#conCfg{_ = '_'}),
@@ -1096,7 +1460,7 @@ handle_call(Event = {saveListCfg, UserName, Field, Value}, _From, State) ->
     Config1 = readConfig(listCfg, UserName, Field),
     Config2 = Config1#listCfg{key = {UserName, Field}, userName = UserName},
     Config3 = setField(listCfg, Field, Value, Config2),
-    Result  = mnesia:transaction(fun() -> mnesia:write(Config3) end),
+    Result  = mnesia:transaction(fun() -> eTodoVault:write(Config3) end),
     State2  = addToUndo({Event, {undoSaveCfg, Config1}}, State),
     {reply, Result, State2};
 handle_call(Event = {saveListCfg, UserName, Column, Field, Value},
@@ -1105,19 +1469,19 @@ handle_call(Event = {saveListCfg, UserName, Column, Field, Value},
     Config2 = Config1#listCfg{key = {UserName, Column},
                               userName = UserName, columnName = Column},
     Config3 = setField(listCfg, Field, Value, Config2),
-    Result  = mnesia:transaction(fun() -> mnesia:write(Config3) end),
+    Result  = mnesia:transaction(fun() -> eTodoVault:write(Config3) end),
     State2  = addToUndo({Event, {undoSaveCfg, Config1}}, State),
     {reply, Result, State2};
 handle_call({saveUserCfg, UserCfg}, _From, State) ->
     UserCfg2 = protectUserCfg(UserCfg),
-    Result   = mnesia:transaction(fun() -> mnesia:write(UserCfg2) end),
+    Result   = mnesia:transaction(fun() -> eTodoVault:write(UserCfg2) end),
     {reply, Result, State};
 handle_call(Event = {updateTodo, UserInfo = #userInfo{}}, _From, State) ->
     Object = matchOne(UserInfo#userInfo{row = '_'}),
     Result = mnesia:transaction(
                fun() ->
                        delete_object(Object),
-                       mnesia:write(UserInfo)
+                       eTodoVault:write(UserInfo)
                end),
     State2  = addToUndo({Event, {updateTodo, Object}}, State),
     {reply, Result, State2};
@@ -1129,8 +1493,8 @@ handle_call(Event = {updateTodo, Todo = #todo{}}, _From, State) ->
             {reply, Result, State};
         Result ->
             Diff = calcDiff(Object, Todo),
-            mnesia:transaction(fun() ->
-                                       mnesia:write(Todo)
+            {atomic, ok} = mnesia:transaction(fun() ->
+                                       eTodoVault:write(Todo)
                                end),
             State2  = addToUndo({Event, {updateTodo, Diff}}, State),
             {reply, Result, State2}
@@ -1140,7 +1504,7 @@ handle_call(Event = {updateTodo, Todo = #diff{}}, _From, State) ->
     Todo2  = applyDiff(Todo, Object),
 
     Result = mnesia:transaction(fun() ->
-                                        mnesia:write(Todo2)
+                                        eTodoVault:write(Todo2)
                                 end),
     State2  = addToUndo({Event, {updateTodo, calcDiff(Object, Todo2)}}, State),
     {reply, Result, State2};
@@ -1179,7 +1543,7 @@ handle_call({undoAssignLists, User, Uid, UndoInfo}, _From, State) ->
     Reply = undoAssignLists(User, Uid, UndoInfo),
     {reply, Reply, State};
 handle_call({undoSaveCfg, Config}, _From, State) ->
-    Result  = mnesia:transaction(fun() -> mnesia:write(Config) end),
+    Result  = mnesia:transaction(fun() -> eTodoVault:write(Config) end),
     {reply, Result, State};
 handle_call(_Request, _From, State) ->
     Reply = ok,
@@ -1198,7 +1562,7 @@ handle_call(_Request, _From, State) ->
 handle_cast({appendToPage, User, Type, From, To, Html}, State) ->
     HtmlUtf8 = unicode:characters_to_binary(Html, utf8),
     TS = fun() ->
-                 mnesia:write(#messages{key       = make_ref(),
+                 eTodoVault:write(#messages{key       = make_ref(),
                                         timestamp = erlang:timestamp(),
                                         userName  = User,
                                         type      = Type,
@@ -1224,6 +1588,15 @@ handle_cast(_Msg, State) ->
 %%                                   {stop, Reason, State}
 %% @end
 %%--------------------------------------------------------------------
+handle_info({mnesia_table_event, {write, #vaultTask{vaultId = {User, _}}, _}}, State) ->
+    %% Table events are delivered only for committed bindings, including
+    %% descendants adopted by desktop, web, and bulk membership changes.
+    eTodoPush:notify(User, <<"vaults">>),
+    {noreply, State};
+handle_info(expireVaults, State = #state{vaultKeys = Keys}) ->
+    Now = erlang:monotonic_time(second),
+    Live = maps:filter(fun(_, {_, Until}) -> Until > Now end, Keys),
+    {noreply, State#state{vaultKeys = Live}};
 handle_info(_Info, State) ->
     {noreply, State}.
 
@@ -1276,7 +1649,7 @@ doAddReminder(Reminder) ->
         mnesia:transaction(
           fun() ->
                   delete_object(Object),
-                  mnesia:write(Reminder)
+                  eTodoVault:write(Reminder)
           end),
     {Result, Object}.
 
@@ -1296,11 +1669,11 @@ matchOne(Pattern) ->
 %% Search database for pattern, return all the rows that matched.
 %%====================================================================
 match(Pattern) ->
-    case mnesia:transaction(fun() -> mnesia:match_object(Pattern) end) of
+    case mnesia:transaction(fun() -> eTodoVault:match(Pattern) end) of
         {atomic, Result} ->
             Result;
-        _ ->
-            []
+        {aborted, Reason} ->
+            throw({aborted, Reason})
     end.
 
 %%====================================================================
@@ -1308,12 +1681,12 @@ match(Pattern) ->
 %% otherwise return undefined.
 %%====================================================================
 read(Table, Key) ->
-    Result = mnesia:transaction(fun() -> mnesia:read(Table, Key, read) end),
+    Result = mnesia:transaction(fun() -> eTodoVault:read(Table, Key) end),
     case Result of
         {atomic, [Value]} ->
             Value;
-        _ ->
-            undefined
+        {atomic, _} -> undefined;
+        {aborted, Reason} -> throw({aborted, Reason})
     end.
 
 %%====================================================================
@@ -1324,13 +1697,13 @@ logWorkToDB(LogWork = #logWork{userName = User, uid = Uid, date = Date}) ->
         undefined ->
             mnesia:transaction(
               fun() ->
-                      mnesia:write(LogWork)
+                      eTodoVault:write(LogWork)
               end);
         OldLoggedWork ->
             mnesia:transaction(
               fun() ->
-                      mnesia:delete_object(OldLoggedWork),
-                      mnesia:write(LogWork)
+                      eTodoVault:delete(OldLoggedWork),
+                      eTodoVault:write(LogWork)
               end)
     end.
 
@@ -1338,19 +1711,23 @@ logWorkToDB(LogWork = #logWork{userName = User, uid = Uid, date = Date}) ->
 %% Write task to database, write both user info and task info in the
 %% same transaction.
 %%====================================================================
+writeOptionalSecret(_, <<>>) -> ok;
+writeOptionalSecret(Uid, Secret) ->
+    eTodoVault:write(#taskSecret{uid = Uid, value = Secret}).
+
 writeTodo(UserInfo = #userInfo{parent = ?defTaskList}, Todo) ->
     case matchOne(UserInfo#userInfo{parent = ?defTaskList, row = '_'}) of
         undefined ->
             mnesia:transaction(
               fun() ->
-                      mnesia:write(UserInfo),
-                      mnesia:write(Todo)
+                      eTodoVault:write(UserInfo),
+                      eTodoVault:write(Todo)
               end);
         OldTodo ->
             mnesia:transaction(fun() ->
                                        delete_object(OldTodo),
-                                       mnesia:write(UserInfo),
-                                       mnesia:write(Todo)
+                                       eTodoVault:write(UserInfo),
+                                       eTodoVault:write(Todo)
                                end)
     end;
 writeTodo(UserInfo = #userInfo{userName = User}, Todo) ->
@@ -1360,14 +1737,14 @@ writeTodo(UserInfo = #userInfo{userName = User}, Todo) ->
             UserInfo2 = UserInfo#userInfo{parent = ?defTaskList, row = Row},
             mnesia:transaction(
               fun() ->
-                      mnesia:write(UserInfo),
-                      mnesia:write(UserInfo2),
-                      mnesia:write(Todo)
+                      eTodoVault:write(UserInfo),
+                      eTodoVault:write(UserInfo2),
+                      eTodoVault:write(Todo)
               end);
         _ ->
             mnesia:transaction(fun() ->
-                                       mnesia:write(UserInfo),
-                                       mnesia:write(Todo)
+                                       eTodoVault:write(UserInfo),
+                                       eTodoVault:write(Todo)
                                end)
     end.
 
@@ -1409,7 +1786,7 @@ deleteTodo(Uid) ->
 undoDelTodo({U1, Objects}) ->
     mnesia:transaction(
       fun() ->
-              mnesia:write(U1),
+              eTodoVault:write(U1),
               [insertObject(Object) || Object <- Objects]
       end).
 
@@ -1425,7 +1802,7 @@ insertObject(Object = #userInfo{row      = Row,
                                 userName = User}) ->
     UserInfos = match(#userInfo{userName = User, parent = Parent, _ = '_'}),
     updateRow(UserInfos, {added, Row}),
-    mnesia:write(Object).
+    eTodoVault:write(Object).
 
 updateRow([], _) ->
     ok;
@@ -1436,7 +1813,7 @@ updateRow([UserInfo|Rest],{added, Index}) ->
             mnesia:transaction(
               fun() ->
                       delete_object(UserInfo),
-                      mnesia:write(UserInfo#userInfo{row = Row + 1})
+                      eTodoVault:write(UserInfo#userInfo{row = Row + 1})
               end),
             updateRow(Rest, {added, Index});
         false ->
@@ -1449,7 +1826,7 @@ updateRow([UserInfo|Rest],{removed, Index}) ->
             mnesia:transaction(
               fun() ->
                       delete_object(UserInfo),
-                      mnesia:write(UserInfo#userInfo{row = Row - 1})
+                      eTodoVault:write(UserInfo#userInfo{row = Row - 1})
               end),
             updateRow(Rest, {removed, Index});
         false ->
@@ -1458,7 +1835,7 @@ updateRow([UserInfo|Rest],{removed, Index}) ->
 
 delete_object(undefined) -> ok;
 delete_object(Object)    ->
-    mnesia:delete_object(Object).
+    eTodoVault:delete(Object).
 
 %%====================================================================
 %% Insert row at the begining of the list, update row on all following.
@@ -1534,7 +1911,25 @@ addToUndo(_UndoInfo, State = #state{opType = redo}) ->
     State#state{opType = normal};
 addToUndo(_UndoInfo, State = #state{opType = undo}) ->
     State#state{opType = normal};
-addToUndo({{updateTodo, _}, {updateTodo, #todo{priority   = undefined,
+addToUndo({Event, _} = UndoInfo, State) ->
+    case privateUndoEvent(Event) of
+        true -> State;
+        false -> addPublicToUndo(UndoInfo, State)
+    end.
+
+privateUndoEvent({updateTodo, #todo{uid = Uid}}) -> vaultTaskExists(Uid);
+privateUndoEvent({updateTodo, #diff{uid = Uid}}) -> vaultTaskExists(Uid);
+privateUndoEvent({updateTodo, #userInfo{uid = Uid}}) -> vaultTaskExists(Uid);
+privateUndoEvent({addTodo, #userInfo{uid = Uid}, _}) -> vaultTaskExists(Uid);
+privateUndoEvent({insertTodo, #userInfo{uid = Uid}, _}) -> vaultTaskExists(Uid);
+privateUndoEvent({assignLists, _, Uid, _}) -> vaultTaskExists(Uid);
+privateUndoEvent({delTodo, Uid}) -> vaultTaskExists(Uid);
+privateUndoEvent({delTodo, Uid, _}) -> vaultTaskExists(Uid);
+privateUndoEvent({delTodo, Uid, _, _}) -> vaultTaskExists(Uid);
+privateUndoEvent({addReminder, #alarmCfg{uid = Uid}}) -> vaultTaskExists(Uid);
+privateUndoEvent(_) -> false.
+
+addPublicToUndo({{updateTodo, _}, {updateTodo, #todo{priority   = undefined,
                                                status     = undefined,
                                                doneTime   = undefined,
                                                dueTime    = undefined,
@@ -1544,7 +1939,7 @@ addToUndo({{updateTodo, _}, {updateTodo, #todo{priority   = undefined,
                                                owner      = undefined}}},
           State) ->
     State;
-addToUndo(UndoInfo, State = #state{undo = UndoList}) ->
+addPublicToUndo(UndoInfo, State = #state{undo = UndoList}) ->
     State#state{undo = [UndoInfo|UndoList]}.
 
 %%--------------------------------------------------------------------
@@ -1569,8 +1964,8 @@ swapRows(User, Parent, Uid1, Uid2) ->
     Result = mnesia:transaction(fun() ->
                                delete_object(UserInfo1),
                                delete_object(UserInfo2),
-                               mnesia:write(NewUserInfo1),
-                               mnesia:write(NewUserInfo2)
+                               eTodoVault:write(NewUserInfo1),
+                               eTodoVault:write(NewUserInfo2)
                        end),
     case Result of
         {atomic, ok} -> eTodoPush:notify(User, <<"todo_order">>);
@@ -1651,7 +2046,7 @@ writeTodoOrder([Info | Rest], Row) ->
             ok;
         false ->
             delete_object(Info),
-            mnesia:write(Updated)
+            eTodoVault:write(Updated)
     end,
     writeTodoOrder(Rest, Row + 1).
 
@@ -1710,6 +2105,9 @@ makeETodo(Uid, User, Columns) ->
         Todo = #todo{} ->
             makeETodo(Todo, User, Columns);
         undefined ->
+            case vaultTaskExists(Uid) of
+                true -> undefined;
+                false ->
             eLog:log(error, ?MODULE, makeETodo, [Uid],
                      "No todo for uid... corrupt database?", ?LINE),
             %% Remove object
@@ -1719,6 +2117,69 @@ makeETodo(Uid, User, Columns) ->
                       [deleteObject(UserInfo) || UserInfo <- UserInfos]
               end),
             undefined
+            end
+    end.
+
+vaultTaskExists(Uid) ->
+    {atomic, Found} = mnesia:transaction(fun() -> eTodoVault:protected(Uid) end),
+    Found.
+
+grantVault(Id, Key, State = #state{vaultKeys = Keys}) ->
+    Context = get(etodo_vault_request_context),
+    Until = erlang:monotonic_time(second) + 300,
+    erlang:send_after(300000, self(), expireVaults),
+    State#state{vaultKeys = maps:put({Context, Id}, {Key, Until}, Keys),
+                undo = [], redo = []}.
+
+guardVaultRequest({updateTodo, Todo = #todo{uid = Uid}}) ->
+    guardVaultUid(Uid),
+    case eTodoVault:protected(Uid) of
+        true ->
+            case eTodoVault:read(todo, Uid) of
+                [] -> mnesia:abort(task_not_found);
+                [_] -> eTodoVault:validate_private(Todo)
+            end;
+        false -> ok
+    end,
+    ok;
+guardVaultRequest({updateTodo, #diff{uid = Uid}}) ->
+    guardVaultUid(Uid),
+    case {eTodoVault:protected(Uid), eTodoVault:read(todo, Uid)} of
+        {true, []} -> mnesia:abort(task_not_found);
+        _ -> ok
+    end;
+guardVaultRequest({delTodo, Uid}) -> guardVaultUid(Uid);
+guardVaultRequest({delTodo, Uid, _}) -> guardVaultUid(Uid);
+guardVaultRequest({delTodo, Uid, _, _}) -> guardVaultUid(Uid);
+guardVaultRequest({assignLists, User, Uid, Lists}) ->
+    guardVaultUid(Uid),
+    case eTodoVault:task_vault(Uid) of
+        undefined -> ok;
+        Id ->
+            case lists:any(fun(Parent) ->
+                               eTodoVault:list_vault(User, Parent) =:= Id
+                           end, Lists) of
+                true -> ok;
+                false -> mnesia:abort(protected_membership_required)
+            end
+    end;
+guardVaultRequest({saveTime, Uid, _, _}) -> guardVaultUid(Uid);
+guardVaultRequest({saveWorkDesc, Uid, _, _, _}) -> guardVaultUid(Uid);
+guardVaultRequest({logWork, _, Uid, _, _, _}) -> guardVaultUid(Uid);
+guardVaultRequest({moveTodosToTaskList, User, ToList, FromLists}) ->
+    lists:foreach(fun(List) ->
+        case eTodoVault:list_vault(User, List) of
+            undefined -> ok;
+            _ when List =:= ToList -> ok;
+            _ -> mnesia:abort(unprotect_before_deleting)
+        end
+    end, FromLists);
+guardVaultRequest(_) -> ok.
+
+guardVaultUid(Uid) ->
+    case eTodoVault:task_vault(Uid) of
+        undefined -> ok;
+        Id -> eTodoVault:key(Id), ok
     end.
 
 %%--------------------------------------------------------------------
@@ -1742,13 +2203,13 @@ filter(undefined, _Filter) ->
 filter(ETodo = #etodo{status = Status, priority = Prio}, Filter) ->
     case filterStatus(Status, Filter) of
         error ->
-            eLog:log(debug, ?MODULE, filter, [ETodo, Status],
+            eLog:log(debug, ?MODULE, filter, [ETodo#etodo.uidDB, Status],
                      "Unknown status, do not show", ?LINE),
             false;
         true ->
             case filterPrio(Prio, Filter) of
                 error ->
-                    eLog:log(debug, ?MODULE, filter, [ETodo, Prio],
+                    eLog:log(debug, ?MODULE, filter, [ETodo#etodo.uidDB, Prio],
                              "Unknown priority, do not show", ?LINE),
                     false;
                 Else ->
@@ -1846,16 +2307,15 @@ advSearch(_User, _SearchText, ETodos) ->
 
 doAdvSearch(User, SearchText, ETodos) ->
     case catch parseAdvSearch(start, SearchText, [], []) of
-        {'EXIT', Result} ->
+        {'EXIT', _Reason} ->
             ePeerEM:sendMsg(system, [User], systemEntry,
-                            "Syntax error in search field: " ++ SearchText),
-            eLog:log(debug, ?MODULE, parseAdvSearch, [Result],
+                            "Syntax error in search field."),
+            eLog:log(debug, ?MODULE, parseAdvSearch, [],
                      "Syntax error in search field.", ?LINE),
             [];
-        {error, Left} ->
+        {error, _Left} ->
             ePeerEM:sendMsg(system, [User], systemEntry,
-                            "Syntax error in search field when parsing: " ++
-                                Left),
+                            "Syntax error in search field."),
             [];
         TokenizedSearch ->
             executeSearch(User, TokenizedSearch, ETodos)
@@ -1863,10 +2323,10 @@ doAdvSearch(User, SearchText, ETodos) ->
 
 executeSearch(User, TokenizedSearch, ETodos) ->
     case catch execSearch(TokenizedSearch, [], ETodos) of
-        {'EXIT', Result} ->
+        {'EXIT', _Reason} ->
             ePeerEM:sendMsg(system, [User], systemEntry,
                             "Search failed..."),
-            eLog:log(debug, ?MODULE, execSearch, [Result],
+            eLog:log(debug, ?MODULE, execSearch, [],
                      "Search failed...", ?LINE),
             [];
         Result ->
@@ -2142,25 +2602,24 @@ sortCol(?owner)         -> #etodo.owner.
 %% @spec
 %% @end
 %%--------------------------------------------------------------------
-doMoveTodosToTaskList(_User, _List, []) ->
-    ok;
-doMoveTodosToTaskList(User, ToList, [List|Rest]) ->
-    MoveList = match(#userInfo{userName = User, parent = List, _ = '_'}),
-    [moveTodoToTaskList(Object, ToList) || Object <- MoveList],
-    doMoveTodosToTaskList(User, ToList, Rest).
-
-moveTodoToTaskList(Object, ?defTaskList) ->
-    %% TASK already present in ?defTaskList, just remove it.
-    mnesia:transaction(
-      fun() ->
-              delete_object(Object)
-      end);
-moveTodoToTaskList(Object, ToList) ->
-    mnesia:transaction(
-      fun() ->
-              delete_object(Object),
-              mnesia:write(Object#userInfo{parent = ToList})
-      end).
+doMoveTodosToTaskList(User, ToList, Lists) ->
+    case mnesia:transaction(fun() ->
+        lists:foreach(fun(List) ->
+            Objects = eTodoVault:match(
+                        #userInfo{userName = User, parent = List, _ = '_'}),
+            lists:foreach(fun(Object) ->
+                delete_object(Object),
+                case ToList of
+                    ?defTaskList -> ok;
+                    _ -> eTodoVault:write(Object#userInfo{parent = ToList})
+                end
+            end, Objects)
+        end, Lists),
+        ok
+    end) of
+        {atomic, ok} -> ok;
+        {aborted, Reason} -> throw({aborted, Reason})
+    end.
 
 %%--------------------------------------------------------------------
 %% @doc
@@ -2169,21 +2628,37 @@ moveTodoToTaskList(Object, ToList) ->
 %%--------------------------------------------------------------------
 doAssignLists(User, Uid, Lists) ->
     OldUserInfo = match(#userInfo{userName = User, uid = Uid, _ = '_'}),
-    %% Keep assignments for lists that hasn't been removed.
-    {Remove, Add} = modifyAssignments(User, Uid, OldUserInfo, Lists, {[], []}),
-    {mnesia:transaction(
-       fun() ->
-               [deleteObject(UserInfo) || UserInfo <- Remove],
-               [mnesia:write(UserInfo) || UserInfo <- Add]
-       end),
+    {mnesia:transaction(fun() -> writeAssignments(User, Uid, OldUserInfo, Lists) end),
      OldUserInfo}.
+
+editAssignments(_, _, []) -> unchanged;
+editAssignments(User, Uid, Requested) ->
+    [#userCfg{lists = Configured}] = mnesia:read(userCfg, User),
+    Available = [?defTaskList | default(Configured, [])],
+    Old = mnesia:match_object(#userInfo{userName = User, uid = Uid, _ = '_'}),
+    Parents = [P || #userInfo{parent = P} <- Old],
+    Extra = Parents -- Available,
+    Chosen = lists:usort([?defTaskList | Extra ++
+                          [L || L <- Requested, lists:member(L, Available)]]),
+    case lists:usort(Parents) of
+        Chosen -> unchanged;
+        _ ->
+            guardVaultRequest({assignLists, User, Uid, Chosen}),
+            writeAssignments(User, Uid, Old, Chosen),
+            {Chosen, Old}
+    end.
+
+writeAssignments(User, Uid, OldUserInfo, Lists) ->
+    {Remove, Add} = modifyAssignments(User, Uid, OldUserInfo, Lists, {[], []}),
+    [deleteObject(UserInfo) || UserInfo <- Remove],
+    [eTodoVault:write(UserInfo) || UserInfo <- Add].
 
 undoAssignLists(User, Uid, UndoInfo) ->
     OldUserInfo = match(#userInfo{userName = User, uid = Uid, _ = '_'}),
     mnesia:transaction(
       fun() ->
               [deleteObject(UserInfo) || UserInfo <- OldUserInfo],
-              [mnesia:write(UserInfo) || UserInfo <- UndoInfo]
+              [eTodoVault:write(UserInfo) || UserInfo <- UndoInfo]
       end).
 
 modifyAssignments(_User, _Uid, [], [], Acc) ->
@@ -2206,9 +2681,56 @@ modifyAssignments(User, Uid, [UserInfo|UserInfos], Lists, {Rem, Add}) ->
             modifyAssignments(User, Uid, UserInfos, Lists, {Rem2, Add})
     end.
 
+%% The vault index read and all writes (including first-time membership) must
+%% share a transaction; a queued peer message may predate list protection.
+writePeerTodo(User, Update, Mode)
+  when is_record(Update, todo); is_record(Update, diff) ->
+    Uid = element(2, Update),
+    case is_integer(Uid) andalso not eTodoVault:protected(Uid) of
+        true -> writePeerTodo(User, Update, Mode, mnesia:read(todo, Uid, write));
+        false -> ignored
+    end;
+writePeerTodo(_, _, _) -> ignored.
+
+writePeerTodo(User, Todo = #todo{uid = Uid}, Mode, []) when Mode =/= existing ->
+    Infos = mnesia:match_object(#userInfo{userName = User, parent = ?defTaskList,
+                                         _ = '_'}),
+    Row = lists:max([-1 | [R || #userInfo{row = R} <- Infos]]) + 1,
+    Info = #userInfo{userName = User, uid = Uid, parent = ?defTaskList, row = Row},
+    [mnesia:delete_object(I) || I = #userInfo{uid = Id} <- Infos, Id =:= Uid],
+    mnesia:write(Info),
+    mnesia:write(Todo),
+    {changed, {created, Todo, Row}, {{addTodo, Info, Todo}, {delTodo, Uid}}};
+writePeerTodo(_, _, new, _) -> ignored;
+writePeerTodo(_, Diff = #diff{diff = Edits}, _, [Old]) ->
+    case lists:all(fun({Field, _}) when is_integer(Field),
+                                        Field > #todo.uid, Field =< #todo.owner -> true;
+                      (_) -> false
+                   end, Edits) of
+        true -> writePeerUpdate(applyDiff(Diff, Old), Old);
+        false -> ignored
+    end;
+writePeerTodo(_, Todo = #todo{}, _, [Old]) -> writePeerUpdate(Todo, Old);
+writePeerTodo(_, _, _, _) -> ignored.
+
+writePeerUpdate(Todo, Todo) -> {updated, Todo};
+writePeerUpdate(Todo, Old) ->
+    mnesia:write(Todo),
+    {changed, {updated, Todo}, {{updateTodo, Todo}, {updateTodo, calcDiff(Old, Todo)}}}.
+
 doGetRow(User, NewList) ->
     List = match(#userInfo{userName = User, parent = NewList, _ = '_'}),
     lists:max([-1|[RowNr || #userInfo{row = RowNr} <- List]]) + 1.
+
+publicTodos() ->
+    %% A legacy plaintext duplicate is not evidence that a task is public.
+    case mnesia:transaction(fun() ->
+        [T || T = #todo{uid = Uid} <- mnesia:match_object(#todo{_ = '_'}),
+              not eTodoVault:protected(Uid)]
+    end) of
+        {atomic, Public} -> Public;
+        {aborted, _} -> []
+    end.
 
 getTodosSharedWith(User1, User2, Result) ->
     getTodosSharedWith(User1, User2, Result, []).

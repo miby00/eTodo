@@ -1,3 +1,132 @@
+(function () {
+  "use strict";
+  var status = document.getElementById("secret-status");
+  function report(message) {
+    if (status) {
+      status.textContent = message;
+    }
+  }
+  document.querySelectorAll("[data-secret-reveal]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      var input = document.getElementById(button.dataset.secretReveal);
+      input.type = input.type === "password" ? "text" : "password";
+    });
+  });
+  document.querySelectorAll("[data-secret-copy]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      var input = document.getElementById(button.dataset.secretCopy);
+      if (!navigator.clipboard || !navigator.clipboard.writeText) {
+        report("Clipboard access is unavailable. Use HTTPS and allow clipboard access.");
+        return;
+      }
+      navigator.clipboard.writeText(input.value).then(function () {
+        report("Copied. Clipboard history may retain this secret.");
+      }, function () {
+        report("Could not copy the secret. Check browser clipboard permissions.");
+      });
+    });
+  });
+  document.querySelectorAll("[data-vault-confirm]").forEach(function (button) {
+    button.addEventListener("click", function (event) {
+      if (!window.confirm(button.dataset.vaultConfirm)) {
+        event.preventDefault();
+      }
+    });
+  });
+  if (document.body.hasAttribute("data-desktop") ||
+      document.querySelector('input[name="username"]')) {
+    return;
+  }
+  var channel = window.BroadcastChannel ? new BroadcastChannel("etodo-vault") : null;
+  var unlocked = false;
+  var expired = false;
+  var expiresAt = 0;
+  var countdowns = Array.from(document.querySelectorAll("[data-vault-remaining]"), function (node) {
+    return {node: node, until: Date.now() + Number(node.dataset.vaultRemaining) * 1000};
+  });
+  function updateCountdowns() {
+    countdowns.forEach(function (timer) {
+      var left = Math.max(0, Math.ceil((timer.until - Date.now()) / 1000));
+      timer.node.textContent = "Unlocked - locks in " + Math.floor(left / 60) +
+        ":" + String(left % 60).padStart(2, "0");
+      if (left === 0) { lockView(); }
+    });
+  }
+  if (countdowns.length) {
+    updateCountdowns();
+    window.setInterval(updateCountdowns, 1000);
+  }
+  function containsProtectedContent() {
+    return countdowns.length || document.getElementById("task-secret") ||
+      document.querySelector('[data-protected-task="true"]');
+  }
+  function scrub() {
+    document.querySelectorAll("input,textarea").forEach(function (input) {
+      input.value = "";
+    });
+    document.body.replaceChildren(document.createTextNode("Protected lists locked."));
+  }
+  function lockView() {
+    if (!expired) {
+      expired = true;
+      var list = document.getElementById("todo-items");
+      var section = document.querySelector("#selected-list h2");
+      var name = section ? section.textContent :
+        list && countdowns.length ? list.dataset.list : "";
+      scrub();
+      window.location.replace(name ? "/protected?list=" + encodeURIComponent(name) +
+        "#selected-list" : "/protected");
+    }
+  }
+  window.addEventListener("etodo-vaults-changed", lockView);
+  if (channel) {
+    channel.onmessage = function () { lockView(); };
+    if (document.body.dataset.vaultLocked === "true") {
+      channel.postMessage("locked");
+    }
+  }
+  window.addEventListener("pagehide", function () {
+    if (unlocked || containsProtectedContent()) {
+      scrub();
+    }
+  });
+  function checkExpiry() {
+    if (expiresAt && Date.now() >= expiresAt) {
+      lockView();
+    }
+  }
+  window.addEventListener("focus", checkExpiry);
+  document.addEventListener("visibilitychange", checkExpiry);
+  window.addEventListener("pageshow", function (event) {
+    if (event.persisted) {
+      window.location.reload();
+    }
+  });
+  fetch("/protected/session", { credentials: "same-origin", cache: "no-store" })
+    .then(function (response) {
+      if (response.ok) {
+        return response.json();
+      }
+      return null;
+    })
+    .then(function (data) {
+      if (data && data.remaining > 0) {
+        unlocked = true;
+        expiresAt = Date.now() + data.remaining * 1000;
+        window.setTimeout(lockView, data.remaining * 1000);
+      } else if (containsProtectedContent()) {
+        lockView();
+      }
+    })
+    .catch(function () {
+      if (containsProtectedContent()) {
+        scrub();
+        document.body.textContent =
+          "Could not verify protected-list access. Reload to continue.";
+      }
+    });
+})();
+
 // After a restart of eTodo the session is gone. Any background request
 // answered with 401, or a live update stream that is refused, sends the
 // browser to the login page instead of leaving a page that silently stops
@@ -159,6 +288,10 @@
     var form = editor.closest("form");
     var csrf = form && form.querySelector('input[name="csrf"]');
     if (!textarea || !preview || !form) {
+      return;
+    }
+    if (editor.closest('[data-protected-task="true"]')) {
+      preview.textContent = textarea.value;
       return;
     }
     var request = (preview.markdownRequest || 0) + 1;
@@ -636,6 +769,9 @@
     var opened = false;
     var failures = 0;
     var events = new EventSource("/events");
+    events.addEventListener("vaults", function () {
+      window.dispatchEvent(new Event("etodo-vaults-changed"));
+    });
     Object.keys(handlers).forEach(function (name) {
       if (name !== "fallback") {
         events.addEventListener(name, handlers[name]);
@@ -656,6 +792,13 @@
     });
     return events;
   };
+})();
+
+(function () {
+  "use strict";
+  if (document.body.dataset.protectedPage === "true" && window.etodoEvents) {
+    window.etodoEvents({});
+  }
 })();
 
 (function () {
@@ -1267,12 +1410,14 @@
         order.forEach(function (uid) {
           var card = existing.get(uid);
           if (card) {
+            existing.delete(uid);
             if (card !== next) {
               list.insertBefore(card, next);
             }
             next = card.nextElementSibling;
           }
         });
+        existing.forEach(function (card) { card.remove(); });
         if (active && list.contains(active) && document.activeElement !== active) {
           active.focus({ preventScroll: true });
         }

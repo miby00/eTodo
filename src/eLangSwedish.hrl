@@ -40,6 +40,8 @@
           "ownerLang"          => "Ägare:",
           "pasteMenu"          => "Klista in uppgift\tShift+Ctrl+V",
           "pluginMenuItem"     => "Plugins",
+          "protectedListsMenuItem" => "Skyddade listor...",
+          "taskSecretMenuItem" => "Uppgiftens hemlighet/lösenord...",
           "printMenuItem"      => "Skriv ut\tCtrl+P",
           "priorityLang"       => "Prioritet:",
           "proxyLinkMenu"      => "Skapa proxy länk",

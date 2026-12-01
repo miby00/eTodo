@@ -69,6 +69,7 @@ type Todo {
     estimate: String,
     remaining: String,
     reminder: Reminder,
+    protected: Bool,
   )
 }
 
@@ -114,6 +115,8 @@ type TodoPageData {
     csrf: String,
     can_edit: Bool,
     can_reorder: Bool,
+    locked: Bool,
+    vault_remaining: Int,
     filtered_out: Int,
     show_all: Bool,
     search: String,
@@ -140,6 +143,24 @@ fn authenticate(username: String, password: String) -> Result(String, Nil)
 
 @external(erlang, "eTodoMistAuth", "session_user")
 fn session_user(token: String) -> Result(String, Nil)
+
+@external(erlang, "eTodoVaultWeb", "page")
+fn protected_page(token: String, list: String, task: String) -> Result(String, String)
+
+@external(erlang, "eTodoVaultWeb", "session")
+fn protected_session(token: String) -> Result(String, String)
+
+@external(erlang, "eTodoVaultWeb", "action")
+fn protected_action(
+  token: String,
+  csrf: String,
+  action: String,
+  list: String,
+  password: String,
+  confirm: String,
+  task: String,
+  secret: String,
+) -> Result(String, String)
 
 @external(erlang, "eWorkLogView", "report_page")
 fn report_page(
@@ -298,6 +319,7 @@ fn update_task(
   estimate: String,
   remaining: String,
   lists: List(String),
+  secret: String,
 ) -> Result(Nil, Dynamic)
 
 @external(erlang, "eTodoMistAuth", "settings_data")
@@ -340,6 +362,7 @@ fn create_task(
   due_time: String,
   estimate: String,
   remaining: String,
+  secret: Option(String),
 ) -> Result(String, Dynamic)
 
 @external(erlang, "eTodoMistAuth", "delete_task")
@@ -448,6 +471,9 @@ pub fn start(port: Int, host: String, certfile: String, keyfile: String) {
         Post, ["status", "pomodoro"] -> team_pomodoro_request(request)
         Get, [] -> serve_home(request)
         Get, ["settings"] -> serve_settings(request)
+        Get, ["protected"] -> serve_protected(request)
+        Get, ["protected", "session"] -> serve_protected_session(request)
+        Post, ["protected"] -> save_protected(request)
         Post, ["settings"] -> save_settings_request(request)
         Get, ["auth", "google"] -> google_start(request)
         Get, ["auth", "google", "callback"] -> google_callback(request)
@@ -923,6 +949,7 @@ fn event_stream(
           "counts" -> "counts"
           "recipients" -> "recipients"
           "todo_order" -> "todo_order"
+          "vaults" -> "vaults"
           _ -> "messages"
         })
       case mist.send_event(connection, message) {
@@ -1295,6 +1322,51 @@ fn serve_settings(request: Request(Connection)) -> Response(ResponseData) {
         Error(_) -> login_page("Session expired. Sign in again.")
       }
     Error(_) -> login_page("")
+  }
+}
+
+fn serve_protected(request: Request(Connection)) -> Response(ResponseData) {
+  case current_session(request) {
+    Ok(#(token, _)) ->
+      case protected_page(token, query_value(request, "list"), query_value(request, "task")) {
+        Ok(page) -> protected_html_response(page)
+        Error(message) -> response(403, message)
+      }
+    Error(_) -> login_page("")
+  }
+}
+
+fn serve_protected_session(request: Request(Connection)) -> Response(ResponseData) {
+  case current_session(request) {
+    Ok(#(token, _)) ->
+      case protected_session(token) {
+        Ok(encoded) ->
+          response(200, encoded)
+          |> response.set_header("content-type", "application/json")
+        Error(_) -> response(403, "Protected lists are private to the local account")
+      }
+    Error(_) -> response(401, "Session expired")
+  }
+}
+
+fn protected_html_response(page: String) -> Response(ResponseData) {
+  response(200, page)
+  |> response.set_header("content-type", "text/html; charset=utf-8")
+}
+
+fn save_protected(request: Request(Connection)) -> Response(ResponseData) {
+  case session_cookie_value(request), form_fields(request) {
+    Some(token), Ok(fields) -> {
+      let field = fn(name) { list.key_find(fields, name) |> result.unwrap("") }
+      case protected_action(
+        token, field("csrf"), field("action"), field("list"),
+        field("password"), field("confirm"), field("task"), field("secret"),
+      ) {
+        Ok(page) -> protected_html_response(page)
+        Error(message) -> response(403, message)
+      }
+    }
+    _, _ -> response(400, "Invalid protected-list request")
   }
 }
 
@@ -1675,6 +1747,7 @@ fn todo_update(request: Request(Connection)) -> Response(ResponseData) {
               _ -> Error(Nil)
             }
           }),
+          field("secret"),
         )
       {
         Ok(Nil) ->
@@ -1775,6 +1848,7 @@ fn todo_create(request: Request(Connection)) -> Response(ResponseData) {
           field("due_time"),
           field("estimate"),
           field("remaining"),
+          option.from_result(list.key_find(fields, "secret")),
         )
       {
         Ok(uid) ->
@@ -2364,7 +2438,7 @@ fn authenticated_page(
               [
                 attribute.attribute(
                   "class",
-                  "container etodo-container py-3 d-flex align-items-center gap-3",
+                  "container etodo-container etodo-task-header py-3 d-flex align-items-center gap-2 gap-md-3",
                 ),
               ],
               [
@@ -2387,7 +2461,7 @@ fn authenticated_page(
                   [
                     attribute.attribute(
                       "class",
-                      "ms-auto d-flex align-items-center gap-2",
+                      "ms-auto d-flex align-items-center gap-1 gap-md-2",
                     ),
                   ],
                   [
@@ -2395,7 +2469,7 @@ fn authenticated_page(
                       [
                         attribute.attribute(
                           "class",
-                          "small text-body-secondary d-none d-lg-inline me-1",
+                          "small text-body-secondary text-truncate d-none d-lg-inline me-1",
                         ),
                       ],
                       [
@@ -2478,6 +2552,26 @@ fn authenticated_page(
               ),
             ],
             [
+              case data.locked {
+                True ->
+                  html.div(
+                    [attribute.attribute("class", "alert alert-warning")],
+                    [
+                      html.text("This list is locked. "),
+                      html.a(
+                        [attribute.href("/protected?list=" <> uri.percent_encode(data.selected_list) <> "#selected-list")],
+                        [html.text("Unlock with its secret password")],
+                      ),
+                    ],
+                  )
+                False -> case data.vault_remaining > 0 {
+                  True -> html.p(
+                    [attribute.attribute("data-vault-remaining", int.to_string(data.vault_remaining))],
+                    [html.text("Unlocked · locks in " <> int.to_string(data.vault_remaining) <> " s")],
+                  )
+                  False -> element.none()
+                }
+              },
               html.section(
                 [
                   attribute.attribute("class", "card border-0 shadow-sm mb-4"),
@@ -2525,13 +2619,7 @@ fn authenticated_page(
                         [
                           html.div([attribute.attribute("class", "col")], [
                             html.label(
-                              [
-                                attribute.attribute(
-                                  "class",
-                                  "form-label fw-semibold",
-                                ),
-                                attribute.attribute("for", "todo-list"),
-                              ],
+                              [attribute.class("form-label fw-semibold"), attribute.attribute("for", "todo-list")],
                               [html.text("Todo list")],
                             ),
                             html.select(
@@ -3056,18 +3144,30 @@ fn expand_task_markdown(
   prefix: String,
 ) -> String {
   list.fold(todos, document, fn(output, task) {
+    let title = case task.protected {
+      True -> html.span([], [html.text(truncate_description(task.description))]) |> element.to_string
+      False -> markdown_inline_html(truncate_description(task.description))
+    }
+    let description = case task.protected {
+      True -> html.pre([], [html.text(task.description)]) |> element.to_string
+      False -> markdown_html(task.description)
+    }
+    let comment = case task.protected {
+      True -> html.pre([], [html.text(task.comment)]) |> element.to_string
+      False -> markdown_html(task.comment)
+    }
     output
     |> string.replace(
       markdown_marker(prefix, task.uid, "TITLE"),
-      markdown_inline_html(truncate_description(task.description)),
+      title,
     )
     |> string.replace(
       markdown_marker(prefix, task.uid, "DESCRIPTION"),
-      markdown_html(task.description),
+      description,
     )
     |> string.replace(
       markdown_marker(prefix, task.uid, "COMMENT"),
-      markdown_html(task.comment),
+      comment,
     )
   })
 }
@@ -3127,14 +3227,21 @@ fn todo_item_with_order(
       [html.text("▾")],
     )
 
+  let secret_link = case task.protected {
+    True -> html.a(
+      [
+        attribute.href("/protected?list=" <> uri.percent_encode(data.selected_list) <> "&task=" <> task.uid <> "#task-secret"),
+        attribute.attribute("class", "etodo-secret-link"),
+        attribute.attribute("aria-label", "Secret / password"),
+        attribute.title("Secret / password"),
+      ],
+      [html.text("🔑")],
+    )
+    False -> element.none()
+  }
   let row = case data.can_edit {
-    True -> [
-      done_toggle(task, data),
-      drag_handle(data),
-      title,
-      toggle_label,
-    ]
-    False -> [title, toggle_label]
+    True -> [done_toggle(task, data), drag_handle(data), title, secret_link, toggle_label]
+    False -> [title, secret_link, toggle_label]
   }
 
   html.li(
@@ -3145,6 +3252,10 @@ fn todo_item_with_order(
         task.description <> " " <> task.comment,
       ),
       attribute.attribute("data-uid", task.uid),
+      attribute.attribute("data-protected-task", case task.protected {
+        True -> "true"
+        False -> "false"
+      }),
       attribute.attribute("class", "card border-0 shadow-sm etodo-task-card"),
     ],
     [
@@ -3564,6 +3675,10 @@ fn new_todo_form(data: TodoPageData) {
         hidden("progress", "0"),
         hidden("estimate", "0"),
         hidden("remaining", "0"),
+        case data.vault_remaining > 0 {
+          True -> hidden("secret", "")
+          False -> element.none()
+        },
         html.div([attribute.attribute("class", "input-group input-group-lg")], [
           html.input([
             attribute.attribute("type", "text"),
@@ -3596,7 +3711,7 @@ fn new_todo_form(data: TodoPageData) {
         ),
       ],
     ),
-    html.details([attribute.attribute("id", "new-todo")], [
+    html.details([attribute.id("new-todo")], [
       html.summary(
         [
           attribute.attribute(
@@ -3604,7 +3719,10 @@ fn new_todo_form(data: TodoPageData) {
             "px-3 pb-2 small text-body-secondary etodo-new-summary",
           ),
         ],
-        [html.text("More options")],
+        [html.text(case data.vault_remaining > 0 {
+          True -> "More options / add a secret"
+          False -> "More options"
+        })],
       ),
       html.div([attribute.attribute("class", "card-body pt-0 px-3 pb-3")], [
         html.form(
@@ -3618,6 +3736,10 @@ fn new_todo_form(data: TodoPageData) {
             hidden("csrf", data.csrf),
             hidden("list", data.selected_list),
             edit_textarea(scope, "Description", "description", ""),
+            case data.vault_remaining > 0 {
+              True -> secret_input(scope, "Optional secret/password")
+              False -> element.none()
+            },
             edit_textarea(scope, "Comment", "comment", ""),
             edit_select(scope, "Status", "status", "Planning", [
               "Planning",
@@ -3674,6 +3796,10 @@ fn task_editor(task: Todo, data: TodoPageData) {
         hidden("csrf", data.csrf),
         hidden("list", data.selected_list),
         edit_textarea(scope, "Description", "description", task.description),
+        case task.protected {
+          True -> secret_input(scope, "New secret/password (leave blank to keep current)")
+          False -> element.none()
+        },
         edit_textarea(scope, "Comment", "comment", task.comment),
         edit_select(scope, "Status", "status", task.status, [
           "Planning",
@@ -3908,6 +4034,20 @@ fn list_picker(scope: String, available: List(String), selected: List(String)) {
       [attribute.attribute("class", "etodo-list-options border rounded p-2")],
       list.index_map(available, fn(name, index) { checkbox(name, index) }),
     ),
+  ])
+}
+
+fn secret_input(scope: String, label: String) {
+  let id = scope <> "-secret"
+  html.div([attribute.attribute("class", "col-12")], [
+    html.label([attribute.attribute("for", id)], [html.text(label)]),
+    html.input([
+      attribute.id(id), attribute.name("secret"),
+      attribute.attribute("type", "password"),
+      attribute.attribute("autocomplete", "new-password"),
+      attribute.attribute("maxlength", "4096"),
+      attribute.attribute("class", "form-control"),
+    ]),
   ])
 }
 
@@ -4318,6 +4458,8 @@ fn todo_page_data_decoder() -> decode.Decoder(TodoPageData) {
   use csrf <- decode.field("csrf", decode.string)
   use can_edit <- decode.field("can_edit", decode.bool)
   use can_reorder <- decode.field("can_reorder", decode.bool)
+  use locked <- decode.optional_field("locked", False, decode.bool)
+  use vault_remaining <- decode.optional_field("vault_remaining", 0, decode.int)
   use todos <- decode.field("todos", decode.list(of: todo_decoder()))
   use filtered_out <- decode.field("filtered_out", decode.int)
   use show_all <- decode.field("show_all", decode.bool)
@@ -4327,6 +4469,8 @@ fn todo_page_data_decoder() -> decode.Decoder(TodoPageData) {
     csrf:,
     can_edit:,
     can_reorder:,
+    locked:,
+    vault_remaining:,
     filtered_out:,
     show_all:,
     search: "",
@@ -4357,6 +4501,7 @@ fn todo_decoder() -> decode.Decoder(Todo) {
     no_reminder,
     reminder_decoder(),
   )
+  use protected <- decode.optional_field("protected", False, decode.bool)
   decode.success(Todo(
     uid:,
     description:,
@@ -4376,6 +4521,7 @@ fn todo_decoder() -> decode.Decoder(Todo) {
     estimate:,
     remaining:,
     reminder:,
+    protected:,
   ))
 }
 

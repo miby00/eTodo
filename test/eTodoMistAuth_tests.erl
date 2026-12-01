@@ -62,6 +62,18 @@ todo_list_order_test() ->
 
 database_fixture() ->
     receive
+        {'$gen_call', From, {vault_call, _, Request}} ->
+            self() ! {'$gen_call', From, Request},
+            database_fixture();
+        {'$gen_call', From, vaultLifetime} ->
+            gen_server:reply(From, 0),
+            database_fixture();
+        {'$gen_call', From, {vaultLifetime, _}} ->
+            gen_server:reply(From, 0),
+            database_fixture();
+        {'$gen_call', From, {vaultUnlocked, _, _}} ->
+            gen_server:reply(From, true),
+            database_fixture();
         {'$gen_call', From, {readUserCfg, "test-user"}} ->
             gen_server:reply(From, #userCfg{lists = ["Zulu", "All tasks",
                                                     "alpha", "Beta",

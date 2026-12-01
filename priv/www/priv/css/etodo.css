@@ -108,6 +108,50 @@ body {
   max-width: 54rem;
 }
 
+@media screen {
+  body[data-protected-page] {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    height: var(--app-height, 100dvh);
+  }
+
+  [data-protected-page] > main {
+    overflow-y: auto;
+  }
+}
+
+[data-protected-page] .main-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+[data-protected-page] .main-nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  color: var(--bs-secondary-color);
+  font-size: 14px;
+  text-decoration: none;
+}
+
+[data-protected-page] .main-nav a:is(:hover, [aria-current]) {
+  background: var(--etodo-soft);
+  color: var(--bs-link-color);
+}
+
+[data-protected-page] .nav-icon { display: none; }
+@media (max-width: 600px) {
+  [data-protected-page] .main-nav { gap: 2px; }
+  [data-protected-page] .main-nav a { padding: 6px 8px; }
+  [data-protected-page] .nav-icon { display: inline; }
+  [data-protected-page] a:not([aria-current]) .nav-label { display: none; }
+}
+@media (max-width: 360px) {
+  [data-protected-page] .main-nav a { padding-inline: 5px; }
+}
 .etodo-page .navbar-brand {
   color: var(--etodo-brand);
   font-size: 1.35rem;
@@ -225,6 +269,25 @@ html {
 
 .etodo-row {
   padding: 0.5rem 0.75rem;
+}
+
+.etodo-secret-link {
+  display: grid;
+  place-items: center;
+  flex: 0 0 2.5rem;
+  height: 2.5rem;
+  border-radius: 50%;
+  text-decoration: none;
+}
+
+.etodo-secret-link:is(:hover, :focus-visible) {
+  background: var(--etodo-soft);
+}
+
+[data-protected-task="true"] .etodo-toggle:not(:checked) + .etodo-row .etodo-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .etodo-drag-handle {
@@ -644,6 +707,29 @@ html {
     width: auto;
     padding-inline: 1rem;
     font-size: 1rem;
+  }
+}
+
+@media (min-width: 768px) {
+  .etodo-task-header .etodo-header-button {
+    padding-inline: 0.5rem;
+  }
+}
+
+.etodo-task-header .etodo-logo-small {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.etodo-task-header .etodo-logo-small img {
+  max-width: 100%;
+  object-fit: contain;
+}
+
+@media (max-width: 767.98px) {
+  .etodo-task-header .etodo-header-button {
+    height: 44px;
+    width: 44px;
   }
 }
 

@@ -284,10 +284,14 @@ reloadStaleMessages(State) ->
 %%----------------------------------------------------------------------
 %% Notes    :
 %%======================================================================
-doLogout(_User, State = #guiState{loggedIn = false}) ->
-    State;
 doLogout(User, State) ->
+    eTodoDB:lockVaults(),
     eWorkLogView:revoke(),
+    finishLogout(User, eTodoVaultGui:clear(State)).
+
+finishLogout(_User, State = #guiState{loggedIn = false}) ->
+    State;
+finishLogout(User, State) ->
     StatusBar = obj("mainStatusBar", State),
     wxStatusBar:setStatusText(StatusBar, User,           [{number, 0}]),
     wxStatusBar:setStatusText(StatusBar, ?sbNotLoggedIn, [{number, 1}]),
@@ -456,7 +460,7 @@ setDoneTimeStamp(ETodo = #etodo{statusDB = Status}, Index,
     TaskList = getTaskList(State),
     TodoList = getTodoList(TaskList, State),
     State2   = updateTodo(TodoList, ETodo2, Index, State),
-    eLog:log(debug, ?MODULE, saveGuiSettings, [ETodo2],
+    eLog:log(debug, ?MODULE, saveGuiSettings, [ETodo2#etodo.uidDB],
              "Active todo updated.", ?LINE),
     State2#guiState{activeTodo = {ETodo2, Index}}.
 
@@ -918,7 +922,12 @@ removeOldMenu(undefined) -> ok;
 removeOldMenu(Menu)      -> wxMenu:destroy(Menu).
 
 createPluginMenu(Menu, ETodo) ->
-    MenuOpts = ePluginServer:getRightMenuForPlugins(ETodo),
+    IsProtected = is_record(ETodo, etodo) andalso
+                  eTodoDB:isProtected(ETodo#etodo.uidDB),
+    MenuOpts = case IsProtected of
+                   true -> [];
+                   false -> ePluginServer:getRightMenuForPlugins(ETodo)
+               end,
     case MenuOpts of
         [] ->
             ok;

@@ -217,7 +217,8 @@ attr([Field | Rest], Acc) ->
 %% Notes    :
 %%======================================================================
 printTaskList(User, List, Filter, SearchText, Cfg) ->
-    ETodos = eTodoDB:getETodos(User, List, Filter, SearchText, Cfg),
+    ETodos = [T || T <- eTodoDB:getETodos(User, List, Filter, SearchText, Cfg),
+                   not eTodoDB:isProtected(T#etodo.uidDB)],
     Body = [[makePrintTaskList(ETodo), pTag()] || ETodo <- ETodos],
     ["<!DOCTYPE html PUBLIC '-//W3C//DTD XHTML 1.0 Transitional//EN' ",
      "'http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd'>",
@@ -300,6 +301,10 @@ dataCell2(Text, Extra) ->
 %% Notes    :
 %%======================================================================
 makeWorkLogReport(User, Date) ->
+    eTodoVault:with_context({report, self()},
+                           fun() -> publicWorkLogReport(User, Date) end).
+
+publicWorkLogReport(User, Date) ->
     {D1, D2, D3, D4, D5, Act4} = calcReport(User, Date),
     Opts = [{width, "14%"}, {align, center}],
     tableTag([
@@ -992,7 +997,8 @@ makeTimeLogReport(_User, Rows, AllTask) ->
                 false ->
                     addSubTodos(Uids1)
             end,
-    Uids3 = removeEmptyAndDone(Uids2),
+    Uids3 = removeEmptyAndDone([Uid || Uid <- Uids2,
+                                     not eTodoDB:isProtected(Uid)]),
     Opts = [{width, "20%"}, {align, center}],
     {EstimateSum, SpentSum, RemainingSum} = sum(Uids3),
     tableTag([makeTimeLogReport2(Uids3, []),
@@ -1108,6 +1114,10 @@ addToAccNoDuplicate([Uid | Rest], Acc) ->
 %% Notes    :
 %%======================================================================
 makeScheduleReport(User) ->
+    eTodoVault:with_context({report, self()},
+                           fun() -> publicScheduleReport(User) end).
+
+publicScheduleReport(User) ->
     Opts = [{width, "25%"}, {align, center}],
     Opts2 = [{width, "20%"}, {align, center}],
     Alarms = getAlarmList(User),

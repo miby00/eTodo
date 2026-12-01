@@ -34,6 +34,17 @@
           <bitmap>./Icons/database.png</bitmap>
         </object>
         <object class="separator"/>
+        <object class="wxMenuItem" name="protectedListsMenuItem">
+          <label>Protected lists...</label>
+          <accel></accel>
+          <help>Protect, unlock or lock lists</help>
+        </object>
+        <object class="wxMenuItem" name="taskSecretMenuItem">
+          <label>Task secret/password...</label>
+          <accel></accel>
+          <help>Edit or copy the selected task's secret</help>
+        </object>
+        <object class="separator"/>
         <object class="wxMenuItem" name="pluginMenuItem">
           <label>Plugins</label>
           <accel></accel>

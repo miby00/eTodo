@@ -7,6 +7,7 @@
          set_done/4, create_list/3, delete_list/3, update_task/12, set_reminder/8, delete_task/3, create_task/11, settings_data/1,
          move_task/5, save_settings/6, status_form/1, set_status/4, set_team_pomodoro/3,
          send_message/4]).
+-export([with_vault_session/3, is_owner/1, create_task/12, update_task/13]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2,
          terminate/2, code_change/3]).
 
@@ -39,7 +40,28 @@ session_user(Token) ->
     gen_server:call(?MODULE, {session_user, Token}).
 
 logout(Token) ->
+    eTodoVault:with_context({web, Token}, fun eTodoDB:lockVaults/0),
     gen_server:call(?MODULE, {logout, Token}).
+
+with_vault_session(Token, Csrf, Fun) ->
+    case gen_server:call(?MODULE, {session, Token}) of
+        {ok, UserName, ExpectedCsrf} ->
+            User = to_list(UserName),
+            case is_owner(User) andalso
+                 (Csrf =:= read orelse secure_equal_binary(to_binary(Csrf),
+                                                           ExpectedCsrf)) of
+                true ->
+                    vault_context(Token, fun() -> Fun(User, ExpectedCsrf) end);
+                false -> {error, <<"forbidden">>}
+            end;
+        _ -> {error, <<"invalid_session">>}
+    end.
+
+vault_context(Token, Fun) ->
+    try eTodoVault:with_context({web, Token}, Fun)
+    catch throw:{vault_error, Reason} ->
+        {error, to_binary(eTodoVault:error_text(Reason))}
+    end.
 
 todo_data(Token, ListName, ShowAll) ->
     todo_data(Token, ListName, ShowAll, <<>>).
@@ -48,6 +70,11 @@ todo_data(Token, ListName, ShowAll) ->
 %% The data is built in the caller so that the session server is not
 %% blocked while a long list is read.
 todo_data(Token, ListName, ShowAll, KeepUid) ->
+    vault_context(Token, fun() ->
+        session_todo_data(Token, ListName, ShowAll, KeepUid)
+    end).
+
+session_todo_data(Token, ListName, ShowAll, KeepUid) ->
     case gen_server:call(?MODULE, {session, Token}) of
         {ok, UserName, Csrf} ->
             Keep = case parse_uid(to_binary(KeepUid)) of
@@ -66,6 +93,9 @@ todo_data(Token, ListName, ShowAll, KeepUid) ->
 %% The list to show a task in: Preferred if the task is in it, otherwise
 %% the first of the user's lists that has the task, and "All tasks" last.
 task_list(Token, UidBin, Preferred) ->
+    vault_context(Token, fun() -> session_task_list(Token, UidBin, Preferred) end).
+
+session_task_list(Token, UidBin, Preferred) ->
     case gen_server:call(?MODULE, {session, Token}) of
         {ok, UserName0, _Csrf} ->
             UserName = unicode:characters_to_list(UserName0),
@@ -187,6 +217,9 @@ save_settings(Token, Csrf, Status, Prio, Sort1, Sort2) ->
 
 %% Only the local account may change tasks; peer logins are read-only.
 set_done(Token, Csrf, Uid, Done) when is_boolean(Done) ->
+    vault_context(Token, fun() -> session_set_done(Token, Csrf, Uid, Done) end).
+
+session_set_done(Token, Csrf, Uid, Done) ->
     case gen_server:call(?MODULE, {authorize_write, Token, Csrf}) of
         {ok, UserName} ->
             update_done(unicode:characters_to_list(UserName), Uid, Done);
@@ -207,6 +240,9 @@ create_list(Token, Csrf, Name0) ->
 
 %% Removes a list from the local account. Its tasks stay in "All tasks".
 delete_list(Token, Csrf, Name0) ->
+    vault_context(Token, fun() -> session_delete_list(Token, Csrf, Name0) end).
+
+session_delete_list(Token, Csrf, Name0) ->
     case gen_server:call(?MODULE, {authorize_write, Token, Csrf}) of
         {ok, UserName} ->
             remove_list(unicode:characters_to_list(UserName), to_list(Name0));
@@ -215,6 +251,12 @@ delete_list(Token, Csrf, Name0) ->
     end.
 
 remove_list(UserName, Name) ->
+    case eTodoDB:vaultInfo(UserName, Name) of
+        {protected, _} -> {error, unprotect_before_deleting};
+        unprotected -> remove_unprotected_list(UserName, Name)
+    end.
+
+remove_unprotected_list(UserName, Name) ->
     UserCfg = eTodoDB:readUserCfg(UserName),
     Current = case UserCfg#userCfg.lists of
                   undefined -> [];
@@ -264,6 +306,11 @@ add_list(UserName, Name) ->
     end.
 
 set_reminder(Token, Csrf, Uid, Enabled, Date, Time, Recurrence, EndDate) ->
+    vault_context(Token, fun() ->
+        session_set_reminder(Token, Csrf, Uid, Enabled, Date, Time, Recurrence, EndDate)
+    end).
+
+session_set_reminder(Token, Csrf, Uid, Enabled, Date, Time, Recurrence, EndDate) ->
     case gen_server:call(?MODULE, {authorize_write, Token, Csrf}) of
         {ok, UserName} ->
             save_reminder(unicode:characters_to_list(UserName), Uid, Enabled,
@@ -274,27 +321,54 @@ set_reminder(Token, Csrf, Uid, Enabled, Date, Time, Recurrence, EndDate) ->
 
 update_task(Token, Csrf, Uid, Status, Priority, Description, Comment,
             Progress, DueTime, Estimate, Remaining, Lists) ->
+    update_task(Token, Csrf, Uid, Status, Priority, Description, Comment,
+                Progress, DueTime, Estimate, Remaining, Lists, <<>>).
+
+update_task(Token, Csrf, Uid, Status, Priority, Description, Comment,
+            Progress, DueTime, Estimate, Remaining, Lists, Secret) ->
+    vault_context(Token, fun() ->
+        session_update_task(Token, Csrf, Uid, Status, Priority, Description,
+                            Comment, Progress, DueTime, Estimate, Remaining, Lists, Secret)
+    end).
+
+session_update_task(Token, Csrf, Uid, Status, Priority, Description, Comment,
+                    Progress, DueTime, Estimate, Remaining, Lists, Secret) ->
     case gen_server:call(?MODULE, {authorize_write, Token, Csrf}) of
         {ok, UserName} ->
-            update_task(unicode:characters_to_list(UserName), Uid, Status,
+            update_user_task(unicode:characters_to_list(UserName), Uid, Status,
                         Priority, Description, Comment, Progress, DueTime,
-                        Estimate, Remaining, Lists);
+                        Estimate, Remaining, Lists, Secret);
         {error, _} = Error ->
             Error
     end.
 
 create_task(Token, Csrf, List, Status, Priority, Description, Comment,
             Progress, DueTime, Estimate, Remaining) ->
+    create_task(Token, Csrf, List, Status, Priority, Description, Comment,
+                Progress, DueTime, Estimate, Remaining, none).
+
+create_task(Token, Csrf, List, Status, Priority, Description, Comment,
+            Progress, DueTime, Estimate, Remaining, Secret) ->
+    vault_context(Token, fun() ->
+        session_create_task(Token, Csrf, List, Status, Priority, Description,
+                            Comment, Progress, DueTime, Estimate, Remaining, Secret)
+    end).
+
+session_create_task(Token, Csrf, List, Status, Priority, Description, Comment,
+                    Progress, DueTime, Estimate, Remaining, Secret) ->
     case gen_server:call(?MODULE, {authorize_write, Token, Csrf}) of
         {ok, UserName} ->
-            create_task(unicode:characters_to_list(UserName), to_list(List),
+            create_user_task(unicode:characters_to_list(UserName), to_list(List),
                         Status, Priority, Description, Comment, Progress,
-                        DueTime, Estimate, Remaining);
+                        DueTime, Estimate, Remaining, Secret);
         {error, _} = Error ->
             Error
     end.
 
 delete_task(Token, Csrf, Uid) ->
+    vault_context(Token, fun() -> session_delete_task(Token, Csrf, Uid) end).
+
+session_delete_task(Token, Csrf, Uid) ->
     case gen_server:call(?MODULE, {authorize_write, Token, Csrf}) of
         {ok, UserName} ->
             delete_task(unicode:characters_to_list(UserName), Uid);
@@ -303,6 +377,11 @@ delete_task(Token, Csrf, Uid) ->
     end.
 
 move_task(Token, Csrf, List0, UidBin, BeforeBin) ->
+    vault_context(Token, fun() ->
+        session_move_task(Token, Csrf, List0, UidBin, BeforeBin)
+    end).
+
+session_move_task(Token, Csrf, List0, UidBin, BeforeBin) ->
     case gen_server:call(?MODULE, {authorize_write, Token, Csrf}) of
         {ok, UserName} ->
             move_task(unicode:characters_to_list(UserName), to_list(List0),
@@ -479,8 +558,10 @@ make_todo_data(UserName, ListName, Csrf, ShowAll, Keep) ->
             Todos = sort_todos(Settings,
                                eTodoDB:getETodos(UserName, ListName, Flt,
                                                  "", undefined, Keep)),
-            AllCount = case Flt of
-                           [] -> length(Todos);
+            Locked = not eTodoDB:vaultUnlocked(UserName, ListName),
+            AllCount = case {Locked, Flt} of
+                           {true, _} -> 0;
+                           {false, []} -> length(Todos);
                            _ -> eTodoDB:countTodos(UserName, ListName)
                        end,
             Reminders = maps:from_list(
@@ -490,8 +571,11 @@ make_todo_data(UserName, ListName, Csrf, ShowAll, Keep) ->
                 <<"lists">> => [to_binary(Name) || Name <- AvailableLists],
                 <<"selected_list">> => to_binary(ListName),
                 <<"csrf">> => Csrf,
-                <<"can_edit">> => is_owner(UserName),
-                <<"can_reorder">> => can_reorder(UserName, ListName, Settings),
+                <<"locked">> => Locked,
+                <<"vault_remaining">> => eTodoDB:vaultLifetime(UserName, ListName),
+                <<"can_edit">> => is_owner(UserName) andalso not Locked,
+                <<"can_reorder">> => not Locked andalso
+                                     can_reorder(UserName, ListName, Settings),
                 <<"show_all">> => ShowAll,
                 <<"filtered_out">> => max(0, AllCount - length(Todos)),
                 <<"todos">> => [todo_json(Todo, Reminders) || Todo <- Todos]
@@ -732,6 +816,7 @@ todo_json(#etodo{uid = Uid,
     {Estimate, Remaining} = eTodoDB:getTime(Uid),
     #{
         <<"uid">> => to_binary(Uid),
+        <<"protected">> => eTodoDB:isProtected(to_list(Uid)),
         <<"description">> => to_binary(Description),
         <<"status">> => to_binary(Status),
         <<"priority">> => to_binary(Priority),
@@ -784,9 +869,7 @@ update_done(UserName, UidBin, Done) ->
                     DoneTime = eTodoUtils:doneTime(Todo#todo.doneTime, Status),
                     Todo2 = Todo#todo{status = Status, doneTime = DoneTime},
                     eTodoDB:updateTodo(UserName, Todo2),
-                    try eTodo:todoUpdated(UserName, Todo2)
-                    catch _:_ -> ok
-                    end,
+                    notify_desktop(Uid, fun() -> eTodo:todoUpdated(UserName, Todo2) end),
                     {ok, due_time(DoneTime)};
                 _ ->
                     {error, not_found}
@@ -795,8 +878,8 @@ update_done(UserName, UidBin, Done) ->
             {error, forbidden}
     end.
 
-update_task(UserName, UidBin, Status0, Priority0, Description0, Comment0,
-            Progress0, DueTime0, Estimate0, Remaining0, Lists0) ->
+update_user_task(UserName, UidBin, Status0, Priority0, Description0, Comment0,
+                 Progress0, DueTime0, Estimate0, Remaining0, Lists0, Secret) ->
     case {is_owner(UserName) andalso parse_uid(UidBin),
           task_values(Status0, Priority0, Description0, Comment0, Progress0,
                       DueTime0, Estimate0, Remaining0)} of
@@ -816,12 +899,9 @@ update_task(UserName, UidBin, Status0, Priority0, Description0, Comment0,
                                       description = Description,
                                       comment = Comment, progress = Progress,
                                       dueTime = DueTime, doneTime = DoneTime},
-                    eTodoDB:updateTodo(UserName, Todo2),
-                    eTodoDB:saveTime(integer_to_list(Uid), Estimate, Remaining),
-                    assign_lists(UserName, Uid, Lists0),
-                    try eTodo:todoUpdated(UserName, Todo2)
-                    catch _:_ -> ok
-                    end,
+                    eTodoDB:editTask(UserName, Todo, Todo2, Estimate, Remaining,
+                                     [to_list(List) || List <- Lists0], Secret),
+                    notify_desktop(Uid, fun() -> eTodo:todoUpdated(UserName, Todo2) end),
                     {ok, nil};
                 _ ->
                     {error, not_found}
@@ -944,34 +1024,8 @@ recurrence(Value) ->
         [] -> error
     end.
 
-%% A task is always in the "All tasks" list. An empty selection keeps the
-%% current lists, and lists which don't exist are ignored.
-assign_lists(_UserName, _Uid, []) ->
-    ok;
-assign_lists(UserName, Uid, Lists0) ->
-    #userCfg{lists = ConfiguredLists} = eTodoDB:readUserCfg(UserName),
-    Available = [?defTaskList |
-                 case ConfiguredLists of
-                     undefined -> [];
-                     Configured -> Configured
-                 end],
-    Requested = [to_list(List) || List <- Lists0],
-    Chosen = lists:usort([?defTaskList |
-                          [List || List <- Requested,
-                                   lists:member(List, Available)]]),
-    Current = eTodoDB:getLists(UserName, Uid),
-    %% Sub-tasks are attached to their parent task, which is not a list.
-    Extra = [List || List <- Current, not lists:member(List, Available)],
-    case lists:usort(Current) =:= lists:usort(Chosen ++ Extra) of
-        true ->
-            ok;
-        false ->
-            Parents = [eTodoUtils:tryInt(List) || List <- Extra],
-            eTodoDB:assignLists(UserName, Uid, Chosen ++ Parents)
-    end.
-
-create_task(UserName, List, Status0, Priority0, Description0, Comment0,
-            Progress0, DueTime0, Estimate0, Remaining0) ->
+create_user_task(UserName, List, Status0, Priority0, Description0, Comment0,
+                 Progress0, DueTime0, Estimate0, Remaining0, Secret) ->
     #userCfg{lists = ConfiguredLists} = eTodoDB:readUserCfg(UserName),
     Available = [?defTaskList |
                  case ConfiguredLists of
@@ -995,17 +1049,31 @@ create_task(UserName, List, Status0, Priority0, Description0, Comment0,
                          createTime = {date(), time()}, owner = UserName,
                          sharedWith = []},
             Row = eTodoDB:getRow(UserName, List),
-            eTodoDB:addTodo(#userInfo{userName = UserName, uid = Uid, row = Row,
-                                      parent = eTodoUtils:tryInt(List)}, Todo),
-            eTodoDB:saveTime(integer_to_list(Uid), Estimate, Remaining),
-            try eTodo:todoCreated(List, Row, Todo)
-            catch _:_ -> ok
+            Info = #userInfo{userName = UserName, uid = Uid, row = Row,
+                             parent = eTodoUtils:tryInt(List)},
+            case Secret of
+                none ->
+                    eTodoDB:addTodo(Info, Todo),
+                    eTodoDB:saveTime(integer_to_list(Uid), Estimate, Remaining);
+                {some, Value} ->
+                    eTodoDB:addVaultTodo(Info, Todo, Estimate, Remaining, Value)
             end,
+            notify_desktop(Uid, fun() -> eTodo:todoCreated(List, Row, Todo) end),
             {ok, to_binary(Uid)};
         {false, _, _} ->
             {error, forbidden};
         _ ->
             {error, invalid_task}
+    end.
+
+notify_desktop(Uid, Fun) ->
+    case whereis(eTodo) of
+        undefined -> ok;
+        _ ->
+            case eTodoDB:isProtected(Uid) of
+                true -> gen_server:cast(eTodo, protectedTasksChanged);
+                false -> Fun()
+            end
     end.
 
 delete_task(UserName, UidBin) ->

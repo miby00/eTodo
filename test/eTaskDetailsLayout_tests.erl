@@ -22,6 +22,10 @@ right_details_fit() ->
         Frame = wxFrame:new(),
         true = wxXmlResource:loadFrame(Xrc, Frame, WX, "mainFrame"),
         try
+            Bar = wxFrame:getMenuBar(Frame),
+            [?assertEqual(wxXmlResource:getXRCID(Name), wxMenuBar:findMenuItem(Bar, "File", Label))
+             || {Name, Label} <- [{"protectedListsMenuItem", "Protected lists..."},
+                                   {"taskSecretMenuItem", "Task secret/password..."}]],
             [true = wxXmlResource:attachUnknownControl(Xrc, Name, wxPanel:new(Frame))
              || Name <- ["descAreaPreview", "commentAreaPreview", "msgTextWin",
                          "workLogReport", "timeLogReport", "scheduleReport"]],

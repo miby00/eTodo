@@ -93,7 +93,10 @@ acceptingIncCon(User, Circle, Port) ->
 %% @end
 %%--------------------------------------------------------------------
 todoUpdated(Sender, Users, Task) ->
-    gen_event:notify(?SERVER, {todoUpdated, Sender, Users, Task}).
+    case eTodoDB:isProtected(element(2, Task)) of
+        true -> {error, protected_task_cannot_be_shared};
+        false -> gen_event:notify(?SERVER, {todoUpdated, Sender, Users, Task})
+    end.
 
 %%--------------------------------------------------------------------
 %% @doc

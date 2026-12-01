@@ -27,7 +27,7 @@
                    reply = [], replyAll = [], toolBar, menuBar,
                    manBookmDlg, popupBookmMenu, bookmCfg = [],
                    ctrlMod = false, shiftMod = false,
-                   sortColsDlg, timerDlg, timerRef, pluginDlg, logWorkDlg,
+                   sortColsDlg, timerDlg, timerRef, pluginDlg, logWorkDlg, logWorkTask,
                    timerDlgOpen = false, updateFile, notificationTimer}).
 
 -define(wxTypes, #{
@@ -108,6 +108,8 @@
         "peerOfflineIcon"         => wxStaticBitmap,
         "peerStatusMsg"           => wxStaticText,
         "pluginMenuItem"          => wxMenuItem,
+        "protectedListsMenuItem"  => wxMenuItem,
+        "taskSecretMenuItem"      => wxMenuItem,
         "portraitPeerIcon"        => wxStaticBitmap,
         "portraitUserIcon"        => wxStaticBitmap,
         "printMenuItem"           => wxMenuItem,
@@ -257,6 +259,11 @@
 -record(logTime,   {uid, timeEstimate = 0, timeRemaining = 0}).
 
 -record(messages,  {key, userName, timestamp, type, from , to, message}).
+
+-record(vault, {id, salt, iterations, wrappedKey}).
+-record(vaultTask, {uid, vaultId}).
+-record(vaultData, {key, payload}).
+-record(taskSecret, {uid, value = <<>>}).
 
 %%====================================================================
 %% Diff record used to send updates to other nodes.

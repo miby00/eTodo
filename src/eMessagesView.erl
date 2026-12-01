@@ -5,7 +5,7 @@
 
 -export([render/4, render_browser/3, render_desktop/6, desktop_fragment/3,
          preview/2, kind/1, filter/2, avatar/1, online_peers/1]).
--export([document/5, browser_document/4, browser_document/5,
+-export([document/5, browser_document/4, browser_document/5, browser_nav/2,
          parse_legacy/1, sanitize/1, plain/1]).
 
 -define(maxMessages, 500).
@@ -194,7 +194,7 @@ browser_document(User, Selected, Panels, Css, Composer) ->
     Main = {<<"main">>, [{<<"class">>, <<"panels">>},
                          {<<"data-selected">>, kind_name(Selected)}],
             Sections},
-    Header = browser_header(Selected, [Kind || {Kind, _} <- Panels]),
+    Header = browser_header(Selected, [Kind || {Kind, _} <- Panels], Composer =/= undefined),
     page("", " data-swipe-prev=\"/\"", true, [Header, Main], Css).
 
 desktop_document(User, Selected, Panels, Css, Theme, Csrf, Counts) ->
@@ -392,17 +392,19 @@ menu_button() ->
                {<<"aria-label">>, <<"Message options">>}],
      [<<"⋯"/utf8>>]}.
 
-browser_header(Selected, Kinds) ->
-    Nav = [{<<"/">>, <<"✅"/utf8>>, <<"Tasks">>, false},
-           {<<"/work-log">>, <<"🕒"/utf8>>, <<"Work log">>, false},
-           {<<"/time-log">>, <<"⏳"/utf8>>, <<"Time log">>, false},
-           {<<"/schedule">>, <<"📅"/utf8>>, <<"Schedule">>, false},
-           {<<"/messages#chat">>, <<"💬"/utf8>>, <<"Messages">>, true}],
+browser_nav(Current, IsOwner) ->
+    Nav = [{<<"/">>, <<"✅"/utf8>>, <<"Tasks">>},
+           {<<"/work-log">>, <<"🕒"/utf8>>, <<"Work log">>},
+           {<<"/time-log">>, <<"⏳"/utf8>>, <<"Time log">>},
+           {<<"/schedule">>, <<"📅"/utf8>>, <<"Schedule">>},
+           {<<"/messages#chat">>, <<"💬"/utf8>>, <<"Messages">>}] ++
+          [{<<"/protected">>, <<"🔒"/utf8>>, <<"Protected lists">>} || IsOwner],
+    {<<"nav">>, [{<<"class">>, <<"main-nav">>}, {<<"aria-label">>, <<"Main navigation">>}],
+     [main_nav_link(Href, Icon, Label, Href =:= Current) || {Href, Icon, Label} <- Nav]}.
+
+browser_header(Selected, Kinds, IsOwner) ->
     {<<"header">>, [{<<"class">>, <<"report-header">>}],
-     [{<<"nav">>, [{<<"class">>, <<"main-nav">>},
-                   {<<"aria-label">>, <<"Main navigation">>}],
-       [main_nav_link(Href, Icon, Label, Current)
-        || {Href, Icon, Label, Current} <- Nav]},
+     [browser_nav(<<"/messages#chat">>, IsOwner),
       {<<"nav">>, [{<<"class">>, <<"kinds">>},
                    {<<"aria-label">>, <<"Message type">>}],
        [nav_link(<<"#", (kind_name(Kind))/binary>>, kind_label(Kind),
