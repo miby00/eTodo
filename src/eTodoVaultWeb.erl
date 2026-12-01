@@ -42,7 +42,16 @@ perform(<<"secret">>, _, _, _, _, Task, Secret) ->
     end;
 perform(_, _, _, _, _, _, _) -> {error, invalid_action}.
 
-render(User, Csrf, Selected, Task, Message, Locked) ->
+render(User, Csrf, SelectedList, Task, Message, Locked) ->
+    {Selected, SecretUid} =
+        case parse_uid(Task) of
+            {ok, Uid} ->
+                case eTodoDB:taskVaultList(User, Uid) of
+                    {ok, VaultList} -> {VaultList, Uid};
+                    undefined -> {SelectedList, undefined}
+                end;
+            error -> {SelectedList, undefined}
+        end,
     #userCfg{lists = Lists0} = eTodoDB:readUserCfg(User),
     Lists = case Lists0 of
                 undefined -> [];
@@ -72,12 +81,12 @@ render(User, Csrf, Selected, Task, Message, Locked) ->
       form(Csrf, "lock", "", [
           "<button class=\"btn btn-warning\">Lock all protected lists</button>"]),
       case Lists of [] -> "<p>Create a custom list in the task view first.</p>";
-          _ -> [list_card(User, Csrf, L, Selected, Task) || L <- Lists]
+          _ -> [list_card(User, Csrf, L, Selected, SecretUid) || L <- Lists]
       end,
       "</div></main></body></html>"
     ]).
 
-list_card(User, Csrf, List, Selected, Task) ->
+list_card(User, Csrf, List, Selected, SecretUid) ->
     Body = case eTodoDB:vaultInfo(User, List) of
         unprotected ->
             form(Csrf, "protect", List, [
@@ -90,18 +99,20 @@ list_card(User, Csrf, List, Selected, Task) ->
             case eTodoDB:vaultLifetime(User, List) of
                 0 ->
                     form(Csrf, "unlock", List, [
+                        case List =:= Selected andalso SecretUid =/= undefined of
+                            true -> hidden("task", integer_to_list(SecretUid));
+                            false -> ""
+                        end,
                         password_input("password", "Secret password", "current-password"),
                         "<button class=\"btn btn-primary\">Unlock</button>"]);
                 Seconds ->
-                    Todos = eTodoDB:getETodos(User, List, [], "", undefined),
                     ["<p data-vault-remaining=\"", integer_to_list(Seconds),
                      "\">Unlocked - locks in ", integer_to_list(Seconds), " s</p>",
                      "<a class=\"btn btn-outline-primary my-2\" href=\"/?list=",
                      uri_string:quote(unicode:characters_to_binary(List)),
                      "\">Open tasks / add task</a>",
-                     "<ul>", [secret_link(List, T) || T <- Todos], "</ul>",
-                     case List =:= Selected orelse Task =/= "" of
-                         true -> secret_editor(Csrf, List, Task, Todos);
+                     case List =:= Selected andalso SecretUid =/= undefined of
+                         true -> secret_editor(Csrf, List, SecretUid);
                          false -> ""
                      end,
                      form(Csrf, "unprotect", List, [
@@ -116,20 +127,15 @@ list_card(User, Csrf, List, Selected, Task) ->
      case List =:= Selected of true -> " id=\"selected-list\""; false -> "" end,
      "><h2>", esc(List), "</h2>", Body, "</section>"].
 
-secret_link(List, #etodo{uid = Uid, description = Description}) ->
-    ["<li>", esc(Description), " <a href=\"/protected?list=",
-     uri_string:quote(unicode:characters_to_binary(List)), "&amp;task=", esc(Uid),
-     "#task-secret\">Secret/password</a></li>"].
-
-secret_editor(Csrf, List, Task, Todos) ->
-    case [Uid || #etodo{uid = Uid} <- Todos, Uid =:= Task] of
-        [UidText] ->
-            {ok, Uid} = parse_uid(UidText),
+secret_editor(Csrf, List, Uid) ->
+    case eTodoDB:getTodo(Uid) of
+        #todo{description = Description} ->
             case eTodoDB:getSecret(Uid) of
                 {ok, Value} ->
                     form(Csrf, "secret", List, [
-                        hidden("task", UidText),
-                        "<label for=\"task-secret\">Optional secret/password</label>",
+                        hidden("task", integer_to_list(Uid)),
+                        "<h3 class=\"h5 mt-2 text-break\">", esc(task_title(Description)), "</h3>",
+                        "<label for=\"task-secret\">Secret / Password</label>",
                         "<input class=\"form-control\" id=\"task-secret\" "
                         "type=\"password\" name=\"secret\" autocomplete=\"off\" "
                         "maxlength=\"4096\" value=\"", esc(Value), "\">",
@@ -143,7 +149,15 @@ secret_editor(Csrf, List, Task, Todos) ->
                         "<p role=\"status\" id=\"secret-status\"></p>"]);
                 {error, Reason} -> ["<p>", esc(eTodoVault:error_text(Reason)), "</p>"]
             end;
-        _ -> ""
+        undefined -> ""
+    end.
+
+task_title(undefined) -> "Untitled task";
+task_title(Description) ->
+    case string:trim(Description) of
+        [] -> "Untitled task";
+        <<>> -> "Untitled task";
+        Title -> Title
     end.
 
 form(Csrf, Action, List, Body) ->

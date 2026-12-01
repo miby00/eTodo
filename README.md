@@ -44,7 +44,8 @@ explicitly before moving a task out of its vault or deleting/renaming the list.
 Tasks optionally have a secret/password, independently of their description and
 notes. Existing tasks do not need a new field or a changed peer record format.
 Select **File > Task secret/password...**, or the key icon beside the task title
-on the web, to edit it. It is masked by default, with reveal and copy
+on the web, to edit it. The web editor shows only the selected task's
+description and secret. The secret is masked by default, with reveal and copy
 controls. In the web task view, an unlocked list shows its remaining unlock time
 and keeps the quick-add field. Type a description and press Enter to add a task,
 or open **More options / add a secret** to enter a password at creation. The edit

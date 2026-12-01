@@ -2557,10 +2557,10 @@ fn authenticated_page(
                   html.div(
                     [attribute.attribute("class", "alert alert-warning")],
                     [
-                      html.text("This list is locked. "),
+                      html.text("List locked. "),
                       html.a(
                         [attribute.href("/protected?list=" <> uri.percent_encode(data.selected_list) <> "#selected-list")],
-                        [html.text("Unlock with its secret password")],
+                        [html.text("Unlock list")],
                       ),
                     ],
                   )

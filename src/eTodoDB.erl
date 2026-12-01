@@ -90,7 +90,7 @@
 -export([calcDiff/2, applyDiff/2]).
 -export([restoreBackup/1]).
 -export([protectList/3, unlockList/3, unprotectList/2, lockVaults/0,
-         vaultInfo/2, isProtected/1, getSecret/1, saveSecret/2,
+         vaultInfo/2, taskVaultList/2, isProtected/1, getSecret/1, saveSecret/2,
          vaultLifetime/0, vaultLifetime/2, vaultUnlocked/2, revokeVaults/0, format_status/1,
          addVaultTodo/5, editTask/7]).
 
@@ -209,6 +209,9 @@ restoreBackup(Path) ->
 
 vaultInfo(User, List) ->
     dbCall({vaultInfo, User, List}).
+
+taskVaultList(User, Uid) ->
+    dbCall({taskVaultList, User, Uid}).
 
 isProtected(Uid) ->
     dbCall({isProtected, Uid}).
@@ -992,6 +995,14 @@ handle_call({vaultLifetime, Id}, _From, State = #state{vaultKeys = Keys}) ->
     {reply, Remaining, State};
 handle_call({isProtected, Uid}, _From, State) ->
     {atomic, Reply} = mnesia:transaction(fun() -> eTodoVault:protected(Uid) end),
+    {reply, Reply, State};
+handle_call({taskVaultList, User, Uid}, _From, State) ->
+    {atomic, Reply} = mnesia:transaction(fun() ->
+        case eTodoVault:task_vault(Uid) of
+            {User, List} -> {ok, List};
+            _ -> undefined
+        end
+    end),
     {reply, Reply, State};
 handle_call({getSecret, Uid}, _From, State) ->
     case read(todo, Uid) of
