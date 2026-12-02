@@ -2433,7 +2433,7 @@ fn authenticated_page(
           attribute.attribute("data-swipe-next", "/messages#chat"),
         ],
         [
-          html.header([attribute.attribute("class", "bg-body border-bottom")], [
+          html.header([attribute.attribute("class", "bg-body border-bottom sticky-top")], [
             html.div(
               [
                 attribute.attribute(

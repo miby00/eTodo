@@ -113,8 +113,9 @@ list_card(User, Csrf, List, Selected, SecretUid, Generate) ->
                             true -> hidden("task", integer_to_list(SecretUid));
                             false -> ""
                         end,
+                        "<div class=\"d-flex align-items-end gap-1\">",
                         password_input("password", "Secret password", "current-password"),
-                        "<button class=\"btn btn-primary\">Unlock</button>"]);
+                        "<button class=\"btn btn-primary mb-2\">Unlock</button></div>"]);
                 Seconds ->
                     ["<p data-vault-remaining=\"", integer_to_list(Seconds),
                      "\">Unlocked - locks in ", integer_to_list(Seconds), " s</p>",

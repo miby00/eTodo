@@ -123,13 +123,11 @@ on Linux with Xvfb installed.
 
 eTodo require an Erlang installation with a working wxErlang environment. 
 
-I recommend using Erlang Solutions [installation packages](https://www.erlang-solutions.com/resources/download.html).
-
 ### Download, build and run eTodo
 
 Feel free to ignore steps already taken ;-)
 
-* Install [Erlang](https://https://www.erlang-solutions.com/resources/download.html)
+* Install Erlang
 * Install [rebar3](https://github.com/erlang/rebar3)
 * Install [Gleam](https://gleam.run/getting-started/installing/) for the Mist/Lustre web backend
 * Install [GIT](https://git-scm.com/downloads)
@@ -291,6 +289,7 @@ Busy, which can be left open on a screen so others can see when you can answer
 questions. The local account can also change its status (Available, Busy,
 Away) and status message there; the desktop client, if running, follows and
 peers are told. Open Settings with the ⚙ in the task header.
+The task header stays visible while scrolling long todo lists.
 The Settings page offers a filter (status,
 priority) and primary/secondary sort settings,
 stored per user in `webSettings`. Task ordering updates live between the desktop
@@ -453,11 +452,6 @@ Task-reminder emails also retain a direct link to the task.
 These links are included when the web UI is enabled, use `[web]` `link_host`
 when configured (otherwise your connection host and web port), and still
 require sign-in. Signing in returns you to the linked view.
-
-### Status
-
-eTodo isn't finished, when I feel inspired I code on it during my spare time.
-So do not expect it to be perfect, commented, have test cases or be fully documented ;)
 
 ### Contributors
 
