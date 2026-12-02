@@ -215,8 +215,8 @@ setTaskDetailsPosition(Right, Frame) ->
     replaceChildBoxSizer(EditSizer, 0, DetailsOrient),
     replaceChildBoxSizer(EditSizer, 2, DetailsOrient),
     replaceWindowBoxSizer(TextPanel, TextSizer, DetailsOrient, unchanged),
-    replaceWindowBoxSizer(Parent, MainSizer, MainOrient,
-                          case Right of true -> 1; false -> 0 end),
+    %% Task list and details share the space equally in both positions.
+    replaceWindowBoxSizer(Parent, MainSizer, MainOrient, 1),
     wxMenuBar:check(wxFrame:getMenuBar(Frame),
                     xrcId("detailsOnRightMenuItem"), Right),
     wxWindow:layout(Parent).

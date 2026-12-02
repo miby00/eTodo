@@ -38,11 +38,13 @@
           <label>Protected lists...</label>
           <accel></accel>
           <help>Protect, unlock or lock lists</help>
+          <bitmap>./Icons/lock.png</bitmap>
         </object>
         <object class="wxMenuItem" name="taskSecretMenuItem">
           <label>Task secret/password...</label>
           <accel></accel>
           <help>Edit or copy the selected task's secret</help>
+          <bitmap>./Icons/key.png</bitmap>
         </object>
         <object class="separator"/>
         <object class="wxMenuItem" name="pluginMenuItem">
@@ -510,7 +512,7 @@
                         <object class="sizeritem">
                           <flag>wxEXPAND</flag>
                           <border>0</border>
-                          <option>0</option>
+                          <option>1</option>
                           <object class="wxPanel" name="taskEditPanel">
                             <style>wxTAB_TRAVERSAL</style>
                             <object class="wxBoxSizer" name="bSizer9">

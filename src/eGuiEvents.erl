@@ -1047,8 +1047,7 @@ taskDetailsDialogCloseEvent(_Type, _Id, Frame,
     wxWindow:reparent(Panel, Parent),
     Right = wxMenuBar:isChecked(wxFrame:getMenuBar(Frame),
                                 xrcId("detailsOnRightMenuItem")),
-    Proportion = case Right of true -> 1; false -> 0 end,
-    wxSizer:add(ParentSizer, Panel, [{proportion, Proportion}, {flag, ?wxEXPAND}]),
+    wxSizer:add(ParentSizer, Panel, [{proportion, 1}, {flag, ?wxEXPAND}]),
     case Right of
         true -> eGuiFunctions:setTaskDetailsPosition(true, Frame);
         false -> ok

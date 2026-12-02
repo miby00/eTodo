@@ -147,7 +147,7 @@
             <property name="permission">none</property>
           </object>
           <object class="wxMenuItem" expanded="false">
-            <property name="bitmap"></property>
+            <property name="bitmap">Load From File; ./Icons/lock.png</property>
             <property name="checked">0</property>
             <property name="enabled">1</property>
             <property name="help">Protect, unlock or lock lists</property>
@@ -160,7 +160,7 @@
             <property name="unchecked_bitmap"></property>
           </object>
           <object class="wxMenuItem" expanded="false">
-            <property name="bitmap"></property>
+            <property name="bitmap">Load From File; ./Icons/key.png</property>
             <property name="checked">0</property>
             <property name="enabled">1</property>
             <property name="help">Edit or copy the selected task's secret</property>
@@ -1889,7 +1889,7 @@
                               <object class="sizeritem" expanded="false">
                                 <property name="border">0</property>
                                 <property name="flag">wxEXPAND</property>
-                                <property name="proportion">0</property>
+                                <property name="proportion">1</property>
                                 <object class="wxPanel" expanded="false">
                                   <property name="BottomDockable">1</property>
                                   <property name="LeftDockable">1</property>
