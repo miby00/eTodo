@@ -1048,12 +1048,12 @@ create_user_task(UserName, List, Status0, Priority0, Description0, Comment0,
                          doneTime = eTodoUtils:doneTime(undefined, Status),
                          createTime = {date(), time()}, owner = UserName,
                          sharedWith = []},
-            Row = eTodoDB:getRow(UserName, List),
+            Row = 0,
             Info = #userInfo{userName = UserName, uid = Uid, row = Row,
                              parent = eTodoUtils:tryInt(List)},
             case Secret of
                 none ->
-                    eTodoDB:addTodo(Info, Todo),
+                    eTodoDB:insertTodo(Info, Todo),
                     eTodoDB:saveTime(integer_to_list(Uid), Estimate, Remaining);
                 {some, Value} ->
                     eTodoDB:addVaultTodo(Info, Todo, Estimate, Remaining, Value)

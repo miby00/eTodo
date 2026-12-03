@@ -6,7 +6,7 @@
 
 page(Token, List, Task) ->
     eTodoMistAuth:with_vault_session(Token, read, fun(User, Csrf) ->
-        {ok, render(User, Csrf, to_list(List), to_list(Task), "", false, false)}
+        {ok, render(User, Csrf, to_list(List), to_list(Task), "", false, view)}
     end).
 
 session(Token) ->
@@ -19,10 +19,10 @@ action(Token, Csrf, <<"generate">>, List, _, _, Task, _) ->
     eTodoMistAuth:with_vault_session(Token, Csrf, fun(User, ExpectedCsrf) ->
         case parse_uid(Task) of
             {ok, _} ->
-                {ok, render(User, ExpectedCsrf, to_list(List), to_list(Task), "", false, true)};
+                {ok, render(User, ExpectedCsrf, to_list(List), to_list(Task), "", false, generate)};
             error ->
                 {ok, render(User, ExpectedCsrf, to_list(List), "",
-                            eTodoVault:error_text(invalid_task), false, false)}
+                            eTodoVault:error_text(invalid_task), false, view)}
         end
     end);
 action(Token, Csrf, Action, List, Password, Confirm, Task, Secret) ->
@@ -33,8 +33,12 @@ action(Token, Csrf, Action, List, Password, Confirm, Task, Secret) ->
                       ok -> "Saved.";
                       {error, Reason} -> eTodoVault:error_text(Reason)
                   end,
+        Mode = case {Action, Result} of
+                   {<<"secret">>, ok} -> saved;
+                   _ -> view
+               end,
         {ok, render(User, ExpectedCsrf, Name, to_list(Task), Message,
-                    Action =:= <<"lock">>, false)}
+                    Action =:= <<"lock">>, Mode)}
     end).
 
 perform(<<"protect">>, User, List, Password, Password, _, _) ->
@@ -52,7 +56,7 @@ perform(<<"secret">>, _, _, _, _, Task, Secret) ->
     end;
 perform(_, _, _, _, _, _, _) -> {error, invalid_action}.
 
-render(User, Csrf, SelectedList, Task, Message, Locked, Generate) ->
+render(User, Csrf, SelectedList, Task, Message, Locked, Mode) ->
     {Selected, SecretUid} =
         case parse_uid(Task) of
             {ok, Uid} ->
@@ -83,7 +87,7 @@ render(User, Csrf, SelectedList, Task, Message, Locked, Generate) ->
       "then choose it below and set a separate password. Open its tasks as usual. "
       "Use the key icon beside a task to open its secret/password.</p>",
       "<p>Return here to unlock a list or lock all lists. Unlock separately in each session. Access expires "
-      "after five minutes. Sharing, plugins, attachments, reminders and report exports "
+      "after ten minutes. Sharing, plugins, attachments, reminders and report exports "
       "are disabled for protected tasks. Lost passwords cannot be recovered.</p>",
       "<p>Existing database logs, previous backups and old peer copies may still "
       "contain plaintext. The web server is trusted to handle decrypted data.</p>",
@@ -91,12 +95,14 @@ render(User, Csrf, SelectedList, Task, Message, Locked, Generate) ->
       form(Csrf, "lock", "", [
           "<button class=\"btn btn-warning\">Lock all protected lists</button>"]),
       case Lists of [] -> "<p>Create a custom list in the task view first.</p>";
-          _ -> [list_card(User, Csrf, L, Selected, SecretUid, Generate) || L <- Lists]
+          _ -> [list_card(User, Csrf, L, Selected, SecretUid, Mode) || L <- Lists]
       end,
       "</div></main></body></html>"
     ]).
 
-list_card(User, Csrf, List, Selected, SecretUid, Generate) ->
+list_card(User, Csrf, List, Selected, SecretUid, Mode) ->
+    IsSelected = List =:= Selected,
+    ShowSecret = IsSelected andalso SecretUid =/= undefined,
     Body = case eTodoDB:vaultInfo(User, List) of
         unprotected ->
             form(Csrf, "protect", List, [
@@ -109,21 +115,23 @@ list_card(User, Csrf, List, Selected, SecretUid, Generate) ->
             case eTodoDB:vaultLifetime(User, List) of
                 0 ->
                     form(Csrf, "unlock", List, [
-                        case List =:= Selected andalso SecretUid =/= undefined of
+                        case ShowSecret of
                             true -> hidden("task", integer_to_list(SecretUid));
                             false -> ""
                         end,
                         "<div class=\"d-flex align-items-end gap-1\">",
-                        password_input("password", "Secret password", "current-password"),
+                        password_input("password", "Secret password", "current-password",
+                                       IsSelected),
                         "<button class=\"btn btn-primary mb-2\">Unlock</button></div>"]);
                 Seconds ->
                     ["<p data-vault-remaining=\"", integer_to_list(Seconds),
                      "\">Unlocked - locks in ", integer_to_list(Seconds), " s</p>",
                      "<a class=\"btn btn-outline-primary my-2\" href=\"/?list=",
-                     uri_string:quote(unicode:characters_to_binary(List)),
-                     "\">Open tasks / add task</a>",
-                     case List =:= Selected andalso SecretUid =/= undefined of
-                         true -> secret_editor(Csrf, List, SecretUid, Generate);
+                     uri_string:quote(unicode:characters_to_binary(List)), "\"",
+                     autofocus(IsSelected andalso (Mode =:= saved orelse not ShowSecret)),
+                     ">Open tasks / add task</a>",
+                     case ShowSecret of
+                         true -> secret_editor(Csrf, List, SecretUid, Mode);
                          false -> ""
                      end,
                      form(Csrf, "unprotect", List, [
@@ -135,16 +143,16 @@ list_card(User, Csrf, List, Selected, SecretUid, Generate) ->
             end
     end,
     ["<section class=\"card p-3 my-3\"",
-     case List =:= Selected of true -> " id=\"selected-list\""; false -> "" end,
+     case IsSelected of true -> " id=\"selected-list\""; false -> "" end,
      "><h2>", esc(List), "</h2>", Body, "</section>"].
 
-secret_editor(Csrf, List, Uid, Generate) ->
+secret_editor(Csrf, List, Uid, Mode) ->
     case eTodoDB:getTodo(Uid) of
         #todo{description = Description} ->
             case eTodoDB:getSecret(Uid) of
                 {ok, Value} ->
                     Task = hidden("task", integer_to_list(Uid)),
-                    {Draft, Status} = secret_draft(Value, Generate),
+                    {Draft, Status} = secret_draft(Value, Mode),
                     [form(Csrf, "secret", List, [
                         Task,
                         "<h3 class=\"h5 mt-2 text-break\">", esc(task_title(Description)), "</h3>",
@@ -167,11 +175,11 @@ secret_editor(Csrf, List, Uid, Generate) ->
         undefined -> ""
     end.
 
-secret_draft(Value, false) -> {Value, ""};
-secret_draft(Value, true) ->
+secret_draft(Value, generate) ->
     try {etodo_task_secret:generate_password(), "Password generated. Select Save secret to keep it."}
     catch error:low_entropy -> {Value, "Could not securely generate a password. Try again."}
-    end.
+    end;
+secret_draft(Value, _) -> {Value, ""}.
 
 task_title(undefined) -> "Untitled task";
 task_title(Description) ->
@@ -183,17 +191,32 @@ task_title(Description) ->
 
 form(Csrf, Action, List, Body) ->
     ["<form method=\"post\" action=\"/protected",
-     case List of "" -> ""; _ -> "#selected-list" end, "\" autocomplete=\"off\">",
+     fragment(Action, List), "\" autocomplete=\"off\">",
      hidden("csrf", Csrf), hidden("action", Action), hidden("list", List),
      Body, "</form>"].
+
+%% Browsers ignore autofocus when the URL targets a fragment; these
+%% responses autofocus a field in the selected list, which scrolls it into view.
+%% A failed secret save shows its error in the page-level status instead.
+fragment(_, "") -> "";
+fragment("unlock", _) -> "";
+fragment("protect", _) -> "";
+fragment("secret", _) -> "";
+fragment(_, _) -> "#selected-list".
 
 hidden(Name, Value) ->
     ["<input type=\"hidden\" name=\"", Name, "\" value=\"", esc(Value), "\">"].
 
 password_input(Name, Label, Autocomplete) ->
+    password_input(Name, Label, Autocomplete, false).
+
+password_input(Name, Label, Autocomplete, Focus) ->
     ["<label>", Label, "<input class=\"form-control mb-2\" type=\"password\" "
      "name=\"", Name, "\" autocomplete=\"", Autocomplete,
-     "\" required maxlength=\"4096\"></label> "].
+     "\" required maxlength=\"4096\"", autofocus(Focus), "></label> "].
+
+autofocus(true) -> " autofocus";
+autofocus(false) -> "".
 
 esc(Value) ->
     Bin = unicode:characters_to_binary(Value),

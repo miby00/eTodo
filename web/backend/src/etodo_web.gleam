@@ -833,6 +833,7 @@ fn serve_home(request: Request(Connection)) -> Response(ResponseData) {
         Ok(#(list_name, explicit)) -> {
           let show_all = wants_all(request)
           let search = query_value(request, "q")
+          let focus_new = query_value(request, "focus") == "add"
           // "Open task" links name only the task, show it in one of its lists.
           let keep = query_value(request, "task")
           let list_name = case keep, explicit {
@@ -840,10 +841,10 @@ fn serve_home(request: Request(Connection)) -> Response(ResponseData) {
             _, False ->
               result.unwrap(task_list(token, keep, list_name), list_name)
           }
-          case load_page(token, username, list_name, show_all, search, keep) {
+          case load_page(token, username, list_name, show_all, search, keep, focus_new) {
             Error("invalid_list") if !explicit ->
               case
-                load_page(token, username, "All tasks", show_all, search, keep)
+                load_page(token, username, "All tasks", show_all, search, keep, focus_new)
               {
                 Ok(page) -> remember_list(request, page, "All tasks")
                 Error(message) -> page_error(message)
@@ -1404,10 +1405,12 @@ fn load_page(
   show_all: Bool,
   search: String,
   keep: String,
+  focus_new: Bool,
 ) -> Result(Response(ResponseData), String) {
   use encoded_data <- result.try(todo_data(token, list_name, show_all, keep))
   case json.parse(encoded_data, todo_page_data_decoder()) {
-    Ok(data) -> Ok(authenticated_page(username, TodoPageData(..data, search:)))
+    Ok(data) ->
+      Ok(authenticated_page(username, TodoPageData(..data, search:), focus_new))
     Error(_) -> Error("decode")
   }
 }
@@ -1854,7 +1857,17 @@ fn todo_create(request: Request(Connection)) -> Response(ResponseData) {
         Ok(uid) ->
           case request.get_header(request, "x-etodo-fetch") {
             Ok(_) -> response(200, created_item_html(token, list_name, uid))
-            Error(_) -> redirect_to_task(list_name, uid)
+            Error(_) ->
+              response.new(303)
+              |> response.set_header(
+                "location",
+                "/?list="
+                  <> uri.percent_encode(list_name)
+                  <> "&task="
+                  <> uid
+                  <> "&focus=add#quick-description",
+              )
+              |> response_data
           }
         Error(_) -> response(400, "Could not create the task")
       }
@@ -2344,6 +2357,7 @@ fn header_button_content(icon: String, label: String) {
 fn authenticated_page(
   username: String,
   data: TodoPageData,
+  focus_new: Bool,
 ) -> Response(ResponseData) {
   let can_delete = data.can_edit && data.selected_list != "All tasks"
   let list_options =
@@ -2559,7 +2573,7 @@ fn authenticated_page(
                     [
                       html.text("List locked. "),
                       html.a(
-                        [attribute.href("/protected?list=" <> uri.percent_encode(data.selected_list) <> "#selected-list")],
+                        [attribute.href("/protected?list=" <> uri.percent_encode(data.selected_list))],
                         [html.text("Unlock list")],
                       ),
                     ],
@@ -2859,7 +2873,7 @@ fn authenticated_page(
                 ],
               ),
               case data.can_edit {
-                True -> new_todo_form(data)
+                True -> new_todo_form(data, focus_new)
                 False -> element.none()
               },
               html.div([attribute.attribute("class", "mb-4")], [
@@ -3646,7 +3660,7 @@ fn move_control(
   )
 }
 
-fn new_todo_form(data: TodoPageData) {
+fn new_todo_form(data: TodoPageData, focus_new: Bool) {
   let scope = "new"
   let hidden = fn(name, value) {
     html.input([
@@ -3683,6 +3697,7 @@ fn new_todo_form(data: TodoPageData) {
           html.input([
             attribute.attribute("type", "text"),
             attribute.attribute("id", "quick-description"),
+            attribute.autofocus(focus_new),
             attribute.name("description"),
             attribute.attribute("class", "form-control"),
             attribute.attribute("placeholder", "Add a todo"),

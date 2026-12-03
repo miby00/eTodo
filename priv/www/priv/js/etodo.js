@@ -74,8 +74,8 @@
       var name = section ? section.textContent :
         list && countdowns.length ? list.dataset.list : "";
       scrub();
-      window.location.replace(name ? "/protected?list=" + encodeURIComponent(name) +
-        "#selected-list" : "/protected");
+      window.location.replace(name ? "/protected?list=" + encodeURIComponent(name) :
+        "/protected");
     }
   }
   window.addEventListener("etodo-vaults-changed", lockView);

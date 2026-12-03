@@ -51,6 +51,9 @@ task_edit_details() ->
         ?assertNotEqual(nomatch, string:find(Policy, "style-src 'self'")),
         ?assertEqual(nomatch, string:find(Policy, "'unsafe-inline'")),
         InitialTree = mochiweb_html:parse(InitialPage),
+        {_, InitialInputAttributes, _} =
+            find_element(InitialTree, <<"id">>, <<"quick-description">>),
+        ?assertNot(proplists:is_defined(<<"autofocus">>, InitialInputAttributes)),
         ?assertEqual(not_found, find_element(InitialTree, <<"href">>, <<"/protected">>)),
         Settings = find_element(InitialTree, <<"href">>, <<"/settings">>),
         ?assertNotEqual(nomatch, binary:match(node_html(Settings), <<"etodo-header-button">>)),
@@ -130,11 +133,21 @@ task_edit_details() ->
                                    Port, "/todo/create",
                                    uri_string:compose_query(CreateFields),
                                    Headers),
-        [_, CreatedUid] = string:split(
-                            proplists:get_value("location", CreateHeaders),
-                            "#task-"),
+        {match, [CreatedUid]} = re:run(
+            proplists:get_value("location", CreateHeaders),
+            <<"^/\\?list=All%20tasks&task=([0-9]+)&focus=add#quick-description$">>,
+            [{capture, [1], list}]),
         ?assertEqual({12, 7}, eTodoDB:getTime(CreatedUid)),
-        {200, _, CreatedPage} = web_get(Port, "/?list=All%20tasks", Headers),
+        [CreatePath, _] = string:split(
+                           proplists:get_value("location", CreateHeaders), "#"),
+        {200, _, CreatedPage} = web_get(Port, CreatePath, Headers),
+        CreatedTree = mochiweb_html:parse(CreatedPage),
+        {_, CreatedInputAttributes, _} =
+            find_element(CreatedTree, <<"id">>, <<"quick-description">>),
+        ?assert(proplists:is_defined(<<"autofocus">>, CreatedInputAttributes)),
+        {_, NewFormAttributes, _} =
+            find_element(CreatedTree, <<"id">>, <<"new-todo">>),
+        ?assertNot(proplists:is_defined(<<"open">>, NewFormAttributes)),
         CreatedCard = find_element(
                         mochiweb_html:parse(CreatedPage), <<"id">>,
                         list_to_binary("task-" ++ CreatedUid)),
@@ -425,6 +438,9 @@ database(Todos, Times) ->
         {'$gen_call', From, getUsers} ->
             gen_server:reply(From, []),
             database(Todos, Times);
+        {'$gen_call', From, {getETodos, "test-user", List, Filter, Search, Cfg, _Keep}} ->
+            self() ! {'$gen_call', From, {getETodos, "test-user", List, Filter, Search, Cfg}},
+            database(Todos, Times);
         {'$gen_call', From, {getETodos, "test-user", _, _, _, _}} ->
             gen_server:reply(
               From, [fixture_etodo(Todo) ||
@@ -452,7 +468,7 @@ database(Todos, Times) ->
         {'$gen_call', From, {getRow, "test-user", _List}} ->
             gen_server:reply(From, maps:size(Todos)),
             database(Todos, Times);
-        {'$gen_call', From, {addTodo, _UserInfo, Todo = #todo{uid = Uid}}} ->
+        {'$gen_call', From, {insertTodo, #userInfo{row = 0}, Todo = #todo{uid = Uid}}} ->
             gen_server:reply(From, {atomic, ok}),
             database(Todos#{Uid => Todo}, Times);
         {'$gen_call', From, {getReminder, "test-user", _Uid}} ->

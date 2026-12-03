@@ -34,6 +34,8 @@ desktop client to protect it with a separate secret password. Selecting a locked
 list asks for that password. In the web GUI, open **Messages → Protected lists**
 in the section navigation (the padlock on phones). Choose **Tasks** in the
 same navigation to return. The normal web login alone does not unlock a list.
+Following **Unlock list** from a locked list focuses its **Secret password**
+field; after unlocking or saving a task secret, **Open tasks / add task** receives focus.
 
 Protection converts existing tasks and all their subtasks in one transaction.
 New tasks and subtasks created in that list are encrypted automatically.
@@ -52,14 +54,18 @@ Look-alike characters such as `0` and `O` or `1`, `I` and `l` are left out.
 It replaces the field value; select **Save secret** to keep it.
 In the web task view, an unlocked list shows its remaining unlock time
 and keeps the quick-add field. Type a description and press Enter to add a task,
-or open **More options / add a secret** to enter a password at creation. The edit
-field starts blank; leaving it blank keeps the existing secret. Use the separate
+then use its key icon to add a secret without reopening the protected list.
+Or open **More options / add a secret** to enter a password at creation.
+After creating a task, **Add a todo** scrolls into view below the header and
+receives focus for the next task.
+New web tasks go to the top of the selected list's manual order, including after reload.
+The edit field starts blank; leaving it blank keeps the existing secret. Use the separate
 **Secret / password** editor to reveal, copy or remove a saved value.
 An empty value in that separate editor removes it. Secret fields are only allowed on protected
 tasks and are never included in the normal task list, search or reports.
 
 Unlocking is specific to the desktop process or web login session, and expires
-after **five minutes**, even if you remain active. Lock manually from the
+after **ten minutes**, even if you remain active. Lock manually from the
 protected-list controls. Logout and restart also lock access. Protection changes
 clear the desktop task views and notify connected web views. Locking/unlocking
 clears undo history; protected edits are not added to undo history.

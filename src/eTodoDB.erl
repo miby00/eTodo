@@ -652,7 +652,7 @@ init([]) ->
         {atomic, ok} ->
             checkAndRepair(),
             protectWebPasswords(),
-            {ok, _} = mnesia:subscribe({table, vaultTask, simple}),
+            {ok, _} = mnesia:subscribe({table, todo, simple}),
             updateProgressDialog(PDlg, 30),
             {ok, #state{}};
         {aborted, Reason} ->
@@ -1091,6 +1091,7 @@ handle_call({addVaultTodo, Info = #userInfo{userName = User, parent = List},
              Todo = #todo{uid = Uid}, Estimate, Remaining, Secret}, _From, State) ->
     {atomic, ok} = mnesia:transaction(fun() ->
         eTodoVault:key({User, List}),
+        insertRow(Info),
         case writeTodo(Info, Todo) of
             {atomic, ok} -> ok;
             {aborted, Reason} -> mnesia:abort(Reason)
@@ -1416,9 +1417,14 @@ handle_call({hasSubTodo, Uid}, _From, State) ->
     Result2 = (Result1 =/= []),
     {reply, Result2, State};
 handle_call(Event = {insertTodo, UserInfo, Todo}, _From, State) ->
-    insertRow(UserInfo),
     Todo2  = Todo#todo{createTime = {date(), time()}},
-    Result = writeTodo(UserInfo, Todo2),
+    Result = mnesia:transaction(fun() ->
+        insertRow(UserInfo),
+        case writeTodo(UserInfo, Todo2) of
+            {atomic, ok} -> ok;
+            {aborted, Reason} -> mnesia:abort(Reason)
+        end
+    end),
     State2  = addToUndo({Event, {delTodo, UserInfo#userInfo.uid}}, State),
     {reply, Result, State2};
 handle_call(Event = {moveDown, User, Parent, Uid1, Uid2}, _From, State) ->
@@ -1599,10 +1605,14 @@ handle_cast(_Msg, State) ->
 %%                                   {stop, Reason, State}
 %% @end
 %%--------------------------------------------------------------------
-handle_info({mnesia_table_event, {write, #vaultTask{vaultId = {User, _}}, _}}, State) ->
-    %% Table events are delivered only for committed bindings, including
-    %% descendants adopted by desktop, web, and bulk membership changes.
-    eTodoPush:notify(User, <<"vaults">>),
+handle_info({mnesia_table_event, {delete_object, #todo{uid = Uid}, _}}, State) ->
+    %% Only conversion of existing plaintext needs to clear stale web views.
+    %% New protected tasks have no plaintext to remove.
+    case mnesia:dirty_read(vaultTask, Uid) of
+        [#vaultTask{vaultId = {User, _}}] ->
+            eTodoPush:notify(User, <<"vaults">>);
+        [] -> ok
+    end,
     {noreply, State};
 handle_info(expireVaults, State = #state{vaultKeys = Keys}) ->
     Now = erlang:monotonic_time(second),
@@ -1821,10 +1831,11 @@ updateRow([UserInfo|Rest],{added, Index}) ->
     Row = UserInfo#userInfo.row,
     case Index =< Row of
         true ->
-            mnesia:transaction(
+            {atomic, ok} = mnesia:transaction(
               fun() ->
-                      delete_object(UserInfo),
-                      eTodoVault:write(UserInfo#userInfo{row = Row + 1})
+                      %% Row-only changes must also work for locked siblings.
+                      mnesia:delete_object(UserInfo),
+                      mnesia:write(UserInfo#userInfo{row = Row + 1})
               end),
             updateRow(Rest, {added, Index});
         false ->
@@ -2137,8 +2148,8 @@ vaultTaskExists(Uid) ->
 
 grantVault(Id, Key, State = #state{vaultKeys = Keys}) ->
     Context = get(etodo_vault_request_context),
-    Until = erlang:monotonic_time(second) + 300,
-    erlang:send_after(300000, self(), expireVaults),
+    Until = erlang:monotonic_time(second) + 600,
+    erlang:send_after(600000, self(), expireVaults),
     State#state{vaultKeys = maps:put({Context, Id}, {Key, Until}, Keys),
                 undo = [], redo = []}.
 

@@ -764,6 +764,10 @@ html {
   cursor: pointer;
 }
 
+#quick-description {
+  scroll-margin-top: 6rem;
+}
+
 .etodo-quick-add {
   font-size: 1.5rem;
   line-height: 1;
