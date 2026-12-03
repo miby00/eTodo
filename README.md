@@ -133,7 +133,9 @@ browser helpers to run headless Firefox over Marionette, with a loopback-only
 test server and external browser requests blocked. Set `ETODO_TEST_BROWSER=chrome`
 to select Chrome/Chromium over CDP. The suite is explicitly skipped if the
 selected browser is unavailable. It checks that clearing a secret immediately
-enables generation and entering any value disables it again.
+enables generation and entering any value disables it again, and that wide
+windows show the selected task in the details pane while narrow ones keep the
+details in each card.
 
 ## Installation
 
@@ -286,7 +288,11 @@ or the circle password for a peer account that already shares todos with the
 local account. Successful logins receive an eight-hour `Secure`, `HttpOnly`,
 `SameSite=Strict` session cookie. The authenticated page shows the todo list
 using eTodo's existing per-user list membership and ordering. Each task is one
-compact row; its ▾ icon expands all task details. The local account (and only
+compact row; its ▾ icon expands all task details. In windows at least 1200 px
+wide, the list fills the left side and the selected task's details stay in a
+pane on the right instead; click a row (or press Enter/Space on it) to select
+it, or move between tasks with the up and down arrows (Home/End jump to the
+first and last task). The local account (and only
 that account) can tick a task as done, or untick it to set it to Planning; peer
 logins are read-only, and writes require a CSRF token. The local account can
 also edit a task's status, priority, due date, progress, time estimates,
@@ -316,7 +322,9 @@ stored per user in `webSettings`. Task ordering updates live between the desktop
 and web clients, including undo/redo, without discarding open task edits or the
 text filter. Other task changes still require a refresh. Manual reordering uses
 drag handles or Top/Up/Down/Bottom buttons in a specific list with both sort
-settings set to Default. The status page also updates live. Its responsive interface uses locally served Bootstrap components,
+settings set to Default; "Sort A–Z" next to the list name saves the list's
+manual order alphabetically (case-insensitive, with å, ä and ö after z); like a
+drag, it can be undone in the desktop client. The status page also updates live. Its responsive interface uses locally served Bootstrap components,
 eTodo styling and a tiny same-origin script that updates the checkbox in place
 (without it, the form falls back to a normal page reload); it does not depend on
 a CDN.

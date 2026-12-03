@@ -86,7 +86,15 @@ check_reordering() ->
             eTodoDB:handle_call({moveTo, "test", 10, 1, undefined},
                                 self(), State),
         ?assertEqual({error, nil},
-                     'gleam@erlang@process':'receive'(Subject, 100))
+                     'gleam@erlang@process':'receive'(Subject, 100)),
+        {reply, {atomic, ok}, SortedState} =
+            eTodoDB:handle_call({setTodoOrder, "test", 10, [3, 1, 2]},
+                                self(), State),
+        assert_order_push(Subject),
+        ?assertEqual([3, 1, 2], todo_order()),
+        ?assertMatch([{{setTodoOrder, "test", 10, [3, 1, 2]},
+                       {restoreTodoOrder, "test", 10, [2, 3, 1]}}],
+                     element(2, SortedState))
     after
         unlink(Push),
         gen_server:stop(Push)

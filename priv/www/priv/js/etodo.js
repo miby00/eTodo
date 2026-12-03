@@ -362,7 +362,7 @@
       var button = document.querySelector(
         'button[form="' + form.id + '"][type=submit]'
       );
-      var card = form.closest("li");
+      var card = document.getElementById("task-" + form.elements.uid.value);
       button.disabled = true;
       fetch(form.action, {
         method: "POST",
@@ -378,6 +378,9 @@
             throw new Error("HTTP " + response.status);
           }
           card.remove();
+          document.dispatchEvent(new CustomEvent("etodo-task-removed", {
+            detail: form.elements.uid.value
+          }));
           var tasks = document.querySelectorAll("#todo-items > li[data-uid]");
           updateCount();
           if (tasks.length === 0) {

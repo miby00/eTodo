@@ -65,6 +65,7 @@
          logWork/5,
          moveDown/4,
          moveTo/4,
+         setTodoOrder/3,
          moveUp/4,
          moveTodosToTaskList/3,
          newTodo/1,
@@ -425,6 +426,11 @@ moveDown(User, Parent, Uid1, Uid2) ->
 
 moveTo(User, Parent, Uid, BeforeUid) ->
     dbCall({moveTo, User, toList(Parent), Uid, BeforeUid}).
+
+%% Puts the tasks of a list in the given order; tasks missing from Order keep
+%% their relative order after the listed ones.
+setTodoOrder(User, Parent, Order) ->
+    dbCall({setTodoOrder, User, toList(Parent), Order}).
 
 newTodo(#todo{uid = Uid}) ->
     (getTodo(Uid) == undefined);
@@ -1436,18 +1442,9 @@ handle_call(Event = {moveUp, User, Parent, Uid1, Uid2}, _From, State) ->
     State2  = addToUndo({Event, {moveDown, User, Parent, Uid2, Uid1}}, State),
     {reply, Result, State2};
 handle_call(Event = {moveTo, User, Parent, Uid, BeforeUid}, _From, State) ->
-    Result = reorderTodo(User, Parent, {move, Uid, BeforeUid}),
-    case Result of
-        {atomic, {ok, _OldOrder, false}} ->
-            {reply, {atomic, ok}, State};
-        {atomic, {ok, OldOrder, true}} ->
-            State2 = addToUndo(
-                       {Event, {restoreTodoOrder, User, Parent, OldOrder}},
-                       State),
-            {reply, {atomic, ok}, State2};
-        Error ->
-            {reply, Error, State}
-    end;
+    reorderWithUndo(Event, User, Parent, {move, Uid, BeforeUid}, State);
+handle_call(Event = {setTodoOrder, User, Parent, Order}, _From, State) ->
+    reorderWithUndo(Event, User, Parent, {restore, Order}, State);
 handle_call({readListCfg, UserName, ColumnName, Field}, _From, State) ->
     Config = readConfig(listCfg, UserName, ColumnName),
     Result = getField(listCfg, Field, Config),
@@ -1994,6 +1991,19 @@ swapRows(User, Parent, Uid1, Uid2) ->
         _ -> ok
     end,
     Result.
+
+reorderWithUndo(Event, User, Parent, Action, State) ->
+    case reorderTodo(User, Parent, Action) of
+        {atomic, {ok, _OldOrder, false}} ->
+            {reply, {atomic, ok}, State};
+        {atomic, {ok, OldOrder, true}} ->
+            State2 = addToUndo(
+                       {Event, {restoreTodoOrder, User, Parent, OldOrder}},
+                       State),
+            {reply, {atomic, ok}, State2};
+        Error ->
+            {reply, Error, State}
+    end.
 
 reorderTodo(User, Parent, Action) ->
     Result = mnesia:transaction(

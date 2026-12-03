@@ -2,7 +2,8 @@
 
 %% Adapted from rmCMG/tests/rmcmg_test_browser.erl; see rmcmg-browser-LICENSE.
 
--export([start/1, stop/1, navigate/2, execute_script/2, screenshot/2]).
+-export([start/1, stop/1, navigate/2, execute_script/2, screenshot/2,
+         set_window_size/3]).
 
 -define(TIMEOUT_MS, 30000).
 
@@ -52,6 +53,12 @@ execute_script({Backend, Browser, _Profile, _OsPid}, Script) ->
         {ok, #{<<"result">> := _Undefined}} -> {ok, null};
         {ok, Value} when Backend =:= firefox -> {ok, Value};
         {ok, #{<<"exceptionDetails">> := Error}} -> {error, {javascript_exception, Error}};
+        Error -> Error
+    end.
+
+set_window_size({Backend, Browser, _Profile, _OsPid}, Width, Height) ->
+    case request(Backend, Browser, {set_window_size, Width, Height}) of
+        {ok, _} -> ok;
         Error -> Error
     end.
 
@@ -291,6 +298,11 @@ browser_loop(State = #{port := Port}, Profile) ->
             {Reply, Next} = marionette(State, <<"WebDriver:Navigate">>, #{url => Url}),
             From ! {Ref, Reply},
             browser_loop(Next, Profile);
+        {call, From, Ref, {set_window_size, Width, Height}} ->
+            {Reply, Next} = marionette(State, <<"WebDriver:SetWindowRect">>,
+                                      #{width => Width, height => Height}),
+            From ! {Ref, Reply},
+            browser_loop(Next, Profile);
         {call, From, Ref, {execute_script, Script}} ->
             Params = #{script => Script, args => [], newSandbox => true,
                        sandbox => <<"default">>, line => 1, filename => <<"ct">>},
@@ -320,6 +332,13 @@ chrome_loop(State = #{port := Port}, Profile) ->
                 {ok, #{<<"errorText">> := Error}} -> {error, {navigation, Error}};
                 Other -> Other
             end,
+            From ! {Ref, Reply},
+            chrome_loop(Next, Profile);
+        {call, From, Ref, {set_window_size, Width, Height}} ->
+            {Reply, Next} = chrome_command(
+                              State, <<"Emulation.setDeviceMetricsOverride">>,
+                              #{width => Width, height => Height,
+                                deviceScaleFactor => 1, mobile => false}),
             From ! {Ref, Reply},
             chrome_loop(Next, Profile);
         {call, From, Ref, {execute_script, Script}} ->

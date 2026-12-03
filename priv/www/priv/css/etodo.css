@@ -108,6 +108,100 @@ body {
   max-width: 54rem;
 }
 
+.etodo-task-header,
+.etodo-main-container {
+  max-width: 90rem;
+}
+
+.etodo-task-workspace {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.etodo-task-list-pane {
+  min-width: 0;
+}
+
+.etodo-detail-pane {
+  display: none;
+  min-width: 0;
+}
+
+.etodo-detail-title {
+  display: none;
+  overflow-wrap: anywhere;
+}
+
+.etodo-detail-empty {
+  padding: 2rem 1rem;
+}
+
+@media (min-width: 1200px) {
+  .etodo-task-workspace {
+    align-items: start;
+    grid-template-columns: minmax(0, 1fr) minmax(24rem, 0.9fr);
+  }
+
+  .etodo-detail-pane {
+    display: block;
+    max-height: calc(100dvh - 6rem);
+    overflow-y: auto;
+    position: sticky;
+    top: 5rem;
+  }
+
+  .etodo-detail-pane > .etodo-details {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 1.25rem;
+  }
+
+  .etodo-detail-pane > .etodo-details .etodo-detail-title {
+    display: block;
+  }
+
+  .etodo-task-card > .etodo-details {
+    display: none !important;
+  }
+
+  .etodo-row[role="group"] {
+    cursor: pointer;
+  }
+
+  .etodo-row[role="group"]:hover,
+  .etodo-row[role="group"]:focus-visible,
+  .etodo-task-card.etodo-selected .etodo-row {
+    background: var(--etodo-soft);
+  }
+
+  .etodo-task-card.etodo-selected .etodo-row {
+    box-shadow: inset 4px 0 0 #534bcf;
+  }
+
+  .etodo-row[role="group"]:focus-visible {
+    outline: 3px solid rgba(83, 75, 207, 0.4);
+    outline-offset: -3px;
+  }
+
+  .etodo-row .etodo-info {
+    display: none;
+  }
+}
+
+@media (min-width: 1600px) {
+  .etodo-task-header,
+  .etodo-main-container {
+    max-width: min(94vw, 160rem);
+  }
+
+  .etodo-task-workspace {
+    gap: 2rem;
+    grid-template-columns: minmax(0, 1fr) minmax(28rem, 1fr);
+  }
+}
+
 @media screen {
   body[data-protected-page] {
     display: grid;

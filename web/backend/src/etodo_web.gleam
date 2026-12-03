@@ -377,6 +377,13 @@ fn move_task(
   before_uid: String,
 ) -> Result(Nil, Dynamic)
 
+@external(erlang, "eTodoMistAuth", "sort_tasks")
+fn sort_tasks(
+  token: String,
+  csrf: String,
+  list_name: String,
+) -> Result(Nil, Dynamic)
+
 @external(erlang, "eTodoMist", "read_bootstrap_stylesheet")
 fn read_bootstrap_stylesheet() -> Result(BitArray, String)
 
@@ -486,6 +493,7 @@ pub fn start(port: Int, host: String, certfile: String, keyfile: String) {
         Post, ["logout"] -> logout_request(request)
         Post, ["todo", "done"] -> todo_done(request)
         Post, ["todo", "move"] -> todo_move(request)
+        Post, ["todo", "sort"] -> todo_sort(request)
         Post, ["todo", "update"] -> todo_update(request)
         Post, ["todo", "delete"] -> todo_delete(request)
         Post, ["todo", "create"] -> todo_create(request)
@@ -1727,6 +1735,31 @@ fn todo_move(request: Request(Connection)) -> Response(ResponseData) {
   }
 }
 
+fn todo_sort(request: Request(Connection)) -> Response(ResponseData) {
+  case session_cookie_value(request), form_fields(request) {
+    Some(token), Ok(fields) -> {
+      let field = fn(name) { list.key_find(fields, name) |> result.unwrap("") }
+      let list_name = field("list")
+      case sort_tasks(token, field("csrf"), list_name) {
+        Ok(Nil) -> {
+          let all = case field("show_all") {
+            "true" -> "&all=1"
+            _ -> ""
+          }
+          response.new(303)
+          |> response.set_header(
+            "location",
+            "/?list=" <> uri.percent_encode(list_name) <> all,
+          )
+          |> response_data
+        }
+        Error(_) -> response(400, "Could not sort the list")
+      }
+    }
+    _, _ -> response(400, "Invalid request")
+  }
+}
+
 fn todo_update(request: Request(Connection)) -> Response(ResponseData) {
   case session_cookie_value(request), form_fields(request) {
     Some(token), Ok(fields) -> {
@@ -2445,6 +2478,15 @@ fn authenticated_page(
           [attribute.src("/assets/etodo.js"), attribute.attribute("defer", "")],
           "",
         ),
+        html.script(
+          [
+            attribute.type_("module"),
+            attribute.src(
+              "/assets/gleam/etodo_secret_field/etodo_task_split_init.mjs",
+            ),
+          ],
+          "",
+        ),
       ]),
       html.body(
         [
@@ -2567,7 +2609,7 @@ fn authenticated_page(
             [
               attribute.attribute(
                 "class",
-                "container etodo-container py-4 py-md-5",
+                "container etodo-container etodo-main-container py-4 py-md-5",
               ),
             ],
             [
@@ -2591,360 +2633,386 @@ fn authenticated_page(
                   False -> element.none()
                 }
               },
-              html.section(
-                [
-                  attribute.attribute("class", "card border-0 shadow-sm mb-4"),
-                  attribute.attribute("aria-label", "Choose a todo list"),
-                ],
-                [
-                  html.div(
-                    [attribute.attribute("class", "card-body p-3 p-md-4")],
+              html.div([attribute.attribute("class", "etodo-task-workspace")], [
+                html.div([attribute.attribute("class", "etodo-task-list-pane")], [
+                  html.section(
                     [
-                      case data.can_edit {
-                        True ->
-                          html.input([
-                            attribute.attribute("type", "checkbox"),
-                            attribute.attribute("id", "newlist-toggle"),
-                            attribute.attribute("class", "etodo-newlist-check"),
-                            attribute.attribute(
-                              "aria-label",
-                              "Show the new list form",
-                            ),
-                          ])
-                        False -> element.none()
-                      },
-                      case can_delete {
-                        True ->
-                          html.input([
-                            attribute.attribute("type", "checkbox"),
-                            attribute.attribute("id", "dellist-toggle"),
-                            attribute.attribute("class", "etodo-newlist-check"),
-                            attribute.attribute(
-                              "aria-label",
-                              "Show the delete list form",
-                            ),
-                          ])
-                        False -> element.none()
-                      },
-                      html.form(
+                      attribute.attribute("class", "card border-0 shadow-sm mb-4"),
+                      attribute.attribute("aria-label", "Choose a todo list"),
+                    ],
+                    [
+                      html.div(
+                        [attribute.attribute("class", "card-body p-3 p-md-4")],
                         [
-                          attribute.attribute("action", "/"),
-                          attribute.attribute("method", "get"),
-                          attribute.attribute(
-                            "class",
-                            "row g-3 align-items-end etodo-list-form",
-                          ),
-                        ],
-                        [
-                          html.div([attribute.attribute("class", "col")], [
-                            html.label(
-                              [attribute.class("form-label fw-semibold"), attribute.attribute("for", "todo-list")],
-                              [html.text("Todo list")],
-                            ),
-                            html.select(
-                              [
-                                attribute.name("list"),
-                                attribute.attribute("id", "todo-list"),
-                                attribute.attribute(
-                                  "class",
-                                  "form-select form-select-lg",
-                                ),
-                              ],
-                              list_options,
-                            ),
-                          ]),
-                          html.div([attribute.attribute("class", "col-auto")], [
-                            html.button(
-                              [
-                                attribute.attribute("type", "submit"),
-                                attribute.attribute(
-                                  "class",
-                                  "btn btn-primary btn-lg etodo-list-submit",
-                                ),
-                                attribute.title("Refresh list"),
+                          case data.can_edit {
+                            True ->
+                              html.input([
+                                attribute.attribute("type", "checkbox"),
+                                attribute.attribute("id", "newlist-toggle"),
+                                attribute.attribute("class", "etodo-newlist-check"),
                                 attribute.attribute(
                                   "aria-label",
-                                  "Refresh list",
+                                  "Show the new list form",
                                 ),
-                              ],
-                              [html.text("↻")],
-                            ),
-                            case data.can_edit {
-                              True ->
-                                html.label(
-                                  [
-                                    attribute.attribute("for", "newlist-toggle"),
-                                    attribute.attribute(
-                                      "class",
-                                      "btn btn-outline-primary btn-lg ms-2 etodo-newlist-button",
-                                    ),
-                                    attribute.title("New list"),
-                                  ],
-                                  [
-                                    html.span(
-                                      [
-                                        attribute.attribute(
-                                          "class",
-                                          "etodo-newlist-open",
-                                        ),
-                                      ],
-                                      [html.text("+")],
-                                    ),
-                                    html.span(
-                                      [
-                                        attribute.attribute(
-                                          "class",
-                                          "etodo-newlist-close",
-                                        ),
-                                      ],
-                                      [html.text("×")],
-                                    ),
-                                  ],
-                                )
-                              False -> element.none()
-                            },
-                            case can_delete {
-                              True ->
-                                html.label(
-                                  [
-                                    attribute.attribute("for", "dellist-toggle"),
-                                    attribute.attribute(
-                                      "class",
-                                      "btn btn-outline-danger btn-lg ms-2 etodo-dellist-button",
-                                    ),
-                                    attribute.title("Delete list"),
-                                  ],
-                                  [
-                                    html.span(
-                                      [
-                                        attribute.attribute(
-                                          "class",
-                                          "etodo-dellist-open",
-                                        ),
-                                      ],
-                                      [html.text("−")],
-                                    ),
-                                    html.span(
-                                      [
-                                        attribute.attribute(
-                                          "class",
-                                          "etodo-dellist-close",
-                                        ),
-                                      ],
-                                      [html.text("×")],
-                                    ),
-                                  ],
-                                )
-                              False -> element.none()
-                            },
-                          ]),
-                        ],
-                      ),
-                      case data.can_edit {
-                        True ->
+                              ])
+                            False -> element.none()
+                          },
+                          case can_delete {
+                            True ->
+                              html.input([
+                                attribute.attribute("type", "checkbox"),
+                                attribute.attribute("id", "dellist-toggle"),
+                                attribute.attribute("class", "etodo-newlist-check"),
+                                attribute.attribute(
+                                  "aria-label",
+                                  "Show the delete list form",
+                                ),
+                              ])
+                            False -> element.none()
+                          },
                           html.form(
                             [
-                              attribute.attribute("action", "/list/create"),
-                              attribute.attribute("method", "post"),
+                              attribute.attribute("action", "/"),
+                              attribute.attribute("method", "get"),
                               attribute.attribute(
                                 "class",
-                                "etodo-newlist-panel row g-2 mt-2",
+                                "row g-3 align-items-end etodo-list-form",
                               ),
                             ],
                             [
-                              html.input([
-                                attribute.attribute("type", "hidden"),
-                                attribute.name("csrf"),
-                                attribute.attribute("value", data.csrf),
-                              ]),
                               html.div([attribute.attribute("class", "col")], [
-                                html.input([
-                                  attribute.attribute(
-                                    "class",
-                                    "form-control form-control-lg",
-                                  ),
-                                  attribute.attribute("type", "text"),
-                                  attribute.name("name"),
-                                  attribute.attribute("maxlength", "100"),
-                                  attribute.attribute("required", "required"),
-                                  attribute.attribute(
-                                    "placeholder",
-                                    "New list name",
-                                  ),
-                                  attribute.attribute(
-                                    "aria-label",
-                                    "New list name",
-                                  ),
-                                  attribute.attribute("autocomplete", "off"),
-                                ]),
-                              ]),
-                              html.div(
-                                [attribute.attribute("class", "col-auto")],
-                                [
-                                  html.button(
-                                    [
-                                      attribute.attribute(
-                                        "class",
-                                        "btn btn-primary btn-lg",
-                                      ),
-                                      attribute.attribute("type", "submit"),
-                                    ],
-                                    [html.text("Add list")],
-                                  ),
-                                ],
-                              ),
-                            ],
-                          )
-                        False -> element.none()
-                      },
-                      case can_delete {
-                        True ->
-                          html.form(
-                            [
-                              attribute.attribute("action", "/list/delete"),
-                              attribute.attribute("method", "post"),
-                              attribute.attribute(
-                                "class",
-                                "etodo-dellist-panel row g-2 mt-2 align-items-center",
-                              ),
-                            ],
-                            [
-                              html.input([
-                                attribute.attribute("type", "hidden"),
-                                attribute.name("csrf"),
-                                attribute.attribute("value", data.csrf),
-                              ]),
-                              html.input([
-                                attribute.attribute("type", "hidden"),
-                                attribute.name("name"),
-                                attribute.attribute("value", data.selected_list),
-                              ]),
-                              html.div([attribute.attribute("class", "col")], [
-                                html.text("Delete the list \""),
-                                html.strong([], [html.text(data.selected_list)]),
-                                html.text(
-                                  "\"? Its tasks stay in \"All tasks\".",
+                                html.label(
+                                  [attribute.class("form-label fw-semibold"), attribute.attribute("for", "todo-list")],
+                                  [html.text("Todo list")],
+                                ),
+                                html.select(
+                                  [
+                                    attribute.name("list"),
+                                    attribute.attribute("id", "todo-list"),
+                                    attribute.attribute(
+                                      "class",
+                                      "form-select form-select-lg",
+                                    ),
+                                  ],
+                                  list_options,
                                 ),
                               ]),
-                              html.div(
+                              html.div([attribute.attribute("class", "col-auto")], [
+                                html.button(
+                                  [
+                                    attribute.attribute("type", "submit"),
+                                    attribute.attribute(
+                                      "class",
+                                      "btn btn-primary btn-lg etodo-list-submit",
+                                    ),
+                                    attribute.title("Refresh list"),
+                                    attribute.attribute(
+                                      "aria-label",
+                                      "Refresh list",
+                                    ),
+                                  ],
+                                  [html.text("↻")],
+                                ),
+                                case data.can_edit {
+                                  True ->
+                                    html.label(
+                                      [
+                                        attribute.attribute("for", "newlist-toggle"),
+                                        attribute.attribute(
+                                          "class",
+                                          "btn btn-outline-primary btn-lg ms-2 etodo-newlist-button",
+                                        ),
+                                        attribute.title("New list"),
+                                      ],
+                                      [
+                                        html.span(
+                                          [
+                                            attribute.attribute(
+                                              "class",
+                                              "etodo-newlist-open",
+                                            ),
+                                          ],
+                                          [html.text("+")],
+                                        ),
+                                        html.span(
+                                          [
+                                            attribute.attribute(
+                                              "class",
+                                              "etodo-newlist-close",
+                                            ),
+                                          ],
+                                          [html.text("×")],
+                                        ),
+                                      ],
+                                    )
+                                  False -> element.none()
+                                },
+                                case can_delete {
+                                  True ->
+                                    html.label(
+                                      [
+                                        attribute.attribute("for", "dellist-toggle"),
+                                        attribute.attribute(
+                                          "class",
+                                          "btn btn-outline-danger btn-lg ms-2 etodo-dellist-button",
+                                        ),
+                                        attribute.title("Delete list"),
+                                      ],
+                                      [
+                                        html.span(
+                                          [
+                                            attribute.attribute(
+                                              "class",
+                                              "etodo-dellist-open",
+                                            ),
+                                          ],
+                                          [html.text("−")],
+                                        ),
+                                        html.span(
+                                          [
+                                            attribute.attribute(
+                                              "class",
+                                              "etodo-dellist-close",
+                                            ),
+                                          ],
+                                          [html.text("×")],
+                                        ),
+                                      ],
+                                    )
+                                  False -> element.none()
+                                },
+                              ]),
+                            ],
+                          ),
+                          case data.can_edit {
+                            True ->
+                              html.form(
                                 [
+                                  attribute.attribute("action", "/list/create"),
+                                  attribute.attribute("method", "post"),
                                   attribute.attribute(
                                     "class",
-                                    "col-12 d-flex flex-wrap align-items-center gap-3",
+                                    "etodo-newlist-panel row g-2 mt-2",
                                   ),
                                 ],
                                 [
                                   html.input([
-                                    attribute.attribute(
-                                      "class",
-                                      "form-check-input mt-0",
-                                    ),
-                                    attribute.attribute("type", "checkbox"),
-                                    attribute.id("dellist-confirm"),
-                                    attribute.name("confirm"),
-                                    attribute.attribute("value", "yes"),
+                                    attribute.attribute("type", "hidden"),
+                                    attribute.name("csrf"),
+                                    attribute.attribute("value", data.csrf),
                                   ]),
-                                  html.label(
-                                    [
+                                  html.div([attribute.attribute("class", "col")], [
+                                    html.input([
                                       attribute.attribute(
                                         "class",
-                                        "form-check-label",
+                                        "form-control form-control-lg",
+                                      ),
+                                      attribute.attribute("type", "text"),
+                                      attribute.name("name"),
+                                      attribute.attribute("maxlength", "100"),
+                                      attribute.attribute("required", "required"),
+                                      attribute.attribute(
+                                        "placeholder",
+                                        "New list name",
                                       ),
                                       attribute.attribute(
-                                        "for",
-                                        "dellist-confirm",
+                                        "aria-label",
+                                        "New list name",
                                       ),
-                                    ],
-                                    [html.text("Yes, delete this list")],
-                                  ),
-                                  html.button(
+                                      attribute.attribute("autocomplete", "off"),
+                                    ]),
+                                  ]),
+                                  html.div(
+                                    [attribute.attribute("class", "col-auto")],
                                     [
-                                      attribute.attribute(
-                                        "class",
-                                        "btn btn-danger btn-lg etodo-dellist-submit",
+                                      html.button(
+                                        [
+                                          attribute.attribute(
+                                            "class",
+                                            "btn btn-primary btn-lg",
+                                          ),
+                                          attribute.attribute("type", "submit"),
+                                        ],
+                                        [html.text("Add list")],
                                       ),
-                                      attribute.attribute("type", "submit"),
                                     ],
-                                    [html.text("Delete list")],
                                   ),
                                 ],
-                              ),
-                            ],
-                          )
-                        False -> element.none()
-                      },
+                              )
+                            False -> element.none()
+                          },
+                          case can_delete {
+                            True ->
+                              html.form(
+                                [
+                                  attribute.attribute("action", "/list/delete"),
+                                  attribute.attribute("method", "post"),
+                                  attribute.attribute(
+                                    "class",
+                                    "etodo-dellist-panel row g-2 mt-2 align-items-center",
+                                  ),
+                                ],
+                                [
+                                  html.input([
+                                    attribute.attribute("type", "hidden"),
+                                    attribute.name("csrf"),
+                                    attribute.attribute("value", data.csrf),
+                                  ]),
+                                  html.input([
+                                    attribute.attribute("type", "hidden"),
+                                    attribute.name("name"),
+                                    attribute.attribute("value", data.selected_list),
+                                  ]),
+                                  html.div([attribute.attribute("class", "col")], [
+                                    html.text("Delete the list \""),
+                                    html.strong([], [html.text(data.selected_list)]),
+                                    html.text(
+                                      "\"? Its tasks stay in \"All tasks\".",
+                                    ),
+                                  ]),
+                                  html.div(
+                                    [
+                                      attribute.attribute(
+                                        "class",
+                                        "col-12 d-flex flex-wrap align-items-center gap-3",
+                                      ),
+                                    ],
+                                    [
+                                      html.input([
+                                        attribute.attribute(
+                                          "class",
+                                          "form-check-input mt-0",
+                                        ),
+                                        attribute.attribute("type", "checkbox"),
+                                        attribute.id("dellist-confirm"),
+                                        attribute.name("confirm"),
+                                        attribute.attribute("value", "yes"),
+                                      ]),
+                                      html.label(
+                                        [
+                                          attribute.attribute(
+                                            "class",
+                                            "form-check-label",
+                                          ),
+                                          attribute.attribute(
+                                            "for",
+                                            "dellist-confirm",
+                                          ),
+                                        ],
+                                        [html.text("Yes, delete this list")],
+                                      ),
+                                      html.button(
+                                        [
+                                          attribute.attribute(
+                                            "class",
+                                            "btn btn-danger btn-lg etodo-dellist-submit",
+                                          ),
+                                          attribute.attribute("type", "submit"),
+                                        ],
+                                        [html.text("Delete list")],
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              )
+                            False -> element.none()
+                          },
+                        ],
+                      ),
                     ],
                   ),
-                ],
-              ),
-              case data.can_edit {
-                True -> new_todo_form(data, focus_new)
-                False -> element.none()
-              },
-              html.div([attribute.attribute("class", "mb-4")], [
-                html.input([
-                  attribute.attribute("type", "search"),
-                  attribute.attribute("id", "todo-filter"),
-                  attribute.attribute("class", "form-control form-control-lg"),
-                  attribute.attribute("placeholder", "Filter todos"),
-                  attribute.attribute("aria-label", "Filter todos"),
-                  attribute.attribute("autocomplete", "off"),
-                  attribute.autofocus(data.vault_remaining > 0 && !focus_new),
-                  attribute.value(data.search),
-                ]),
-              ]),
-              reorder_hint(data),
-              html.div(
-                [
-                  attribute.attribute(
-                    "class",
-                    "d-flex align-items-center justify-content-between gap-3 mb-3",
-                  ),
-                ],
-                [
-                  html.h2(
-                    [attribute.attribute("class", "h4 fw-bold mb-0 text-break")],
-                    [html.text(data.selected_list)],
-                  ),
-                  html.span(
+                  case data.can_edit {
+                    True -> new_todo_form(data, focus_new)
+                    False -> element.none()
+                  },
+                  html.div([attribute.attribute("class", "mb-4")], [
+                    html.input([
+                      attribute.attribute("type", "search"),
+                      attribute.attribute("id", "todo-filter"),
+                      attribute.attribute("class", "form-control form-control-lg"),
+                      attribute.attribute("placeholder", "Filter todos"),
+                      attribute.attribute("aria-label", "Filter todos"),
+                      attribute.attribute("autocomplete", "off"),
+                      attribute.autofocus(data.vault_remaining > 0 && !focus_new),
+                      attribute.value(data.search),
+                    ]),
+                  ]),
+                  reorder_hint(data),
+                  html.div(
                     [
                       attribute.attribute(
                         "class",
-                        "badge rounded-pill text-bg-primary",
+                        "d-flex align-items-center justify-content-between gap-3 mb-3",
                       ),
-                      attribute.attribute("id", "todo-count"),
                     ],
                     [
-                      html.text(
-                        int.to_string(list.length(data.todos)) <> " shown",
+                      html.h2(
+                        [attribute.attribute("class", "h4 fw-bold mb-0 text-break")],
+                        [html.text(data.selected_list)],
                       ),
+                      html.span(
+                        [
+                          attribute.attribute(
+                            "class",
+                            "badge rounded-pill text-bg-primary",
+                          ),
+                          attribute.attribute("id", "todo-count"),
+                        ],
+                        [
+                          html.text(
+                            int.to_string(list.length(data.todos)) <> " shown",
+                          ),
+                        ],
+                      ),
+                      filtered_badge(data),
+                      sort_form(data),
                     ],
                   ),
-                  filtered_badge(data),
-                ],
-              ),
-              html.ul(
-                [
-                  attribute.attribute("id", "todo-items"),
-                  attribute.attribute("data-list", data.selected_list),
-                  attribute.attribute("data-show-all", case data.show_all {
-                    True -> "true"
-                    False -> "false"
-                  }),
-                  attribute.attribute(
-                    "data-reorderable",
-                    case data.can_reorder {
-                      True -> "true"
-                      False -> "false"
-                    },
+                  html.ul(
+                    [
+                      attribute.attribute("id", "todo-items"),
+                      attribute.attribute("data-list", data.selected_list),
+                      attribute.attribute("data-show-all", case data.show_all {
+                        True -> "true"
+                        False -> "false"
+                      }),
+                      attribute.attribute(
+                        "data-reorderable",
+                        case data.can_reorder {
+                          True -> "true"
+                          False -> "false"
+                        },
+                      ),
+                      attribute.attribute(
+                        "class",
+                        "list-unstyled d-grid gap-3 mb-0",
+                      ),
+                    ],
+                    todo_items,
                   ),
-                  attribute.attribute(
-                    "class",
-                    "list-unstyled d-grid gap-3 mb-0",
-                  ),
-                ],
-                todo_items,
-              ),
+                ]),
+                html.aside(
+                  [
+                    attribute.attribute("id", "task-detail-pane"),
+                    attribute.attribute(
+                      "class",
+                      "etodo-detail-pane card border-0 shadow-sm",
+                    ),
+                    attribute.attribute("aria-label", "Selected task details"),
+                  ],
+                  [
+                    html.div(
+                      [
+                        attribute.attribute(
+                          "class",
+                          "etodo-detail-empty card-body text-center text-body-secondary",
+                        ),
+                      ],
+                      [html.text("Select a task to view its details.")],
+                    ),
+                  ],
+                ),
+              ]),
             ],
           ),
         ],
@@ -3459,7 +3527,23 @@ fn task_details(
 
   case data.can_edit {
     True ->
-      html.div([attribute.attribute("class", "etodo-details")], [
+      html.div(
+        [
+          attribute.attribute("class", "etodo-details"),
+          attribute.attribute("data-task-details", task.uid),
+          attribute.attribute("data-protected-task", case task.protected {
+            True -> "true"
+            False -> "false"
+          }),
+        ],
+        [
+        html.h2(
+          [
+            attribute.attribute("class", "etodo-detail-title h4 fw-bold"),
+            attribute.attribute("data-detail-title", ""),
+          ],
+          [html.text(markdown_marker(prefix, task.uid, "TITLE"))],
+        ),
         summary,
         progress,
         description,
@@ -3512,16 +3596,34 @@ fn task_details(
             ),
           ],
         ),
-      ])
+        ],
+      )
     False ->
-      html.div([attribute.attribute("class", "etodo-details")], [
+      html.div(
+        [
+          attribute.attribute("class", "etodo-details"),
+          attribute.attribute("data-task-details", task.uid),
+          attribute.attribute("data-protected-task", case task.protected {
+            True -> "true"
+            False -> "false"
+          }),
+        ],
+        [
+        html.h2(
+          [
+            attribute.attribute("class", "etodo-detail-title h4 fw-bold"),
+            attribute.attribute("data-detail-title", ""),
+          ],
+          [html.text(markdown_marker(prefix, task.uid, "TITLE"))],
+        ),
         summary,
         progress,
         description,
         comment,
         metadata,
         created,
-      ])
+        ],
+      )
   }
 }
 
@@ -3574,6 +3676,44 @@ fn reorder_hint(data: TodoPageData) {
         [html.text(message)],
       )
     }
+  }
+}
+
+/// Replaces the list's manual order with an alphabetical one.
+fn sort_form(data: TodoPageData) {
+  let hidden = fn(name, value) {
+    html.input([
+      attribute.attribute("type", "hidden"),
+      attribute.name(name),
+      attribute.attribute("value", value),
+    ])
+  }
+  case data.can_reorder {
+    False -> element.none()
+    True ->
+      html.form(
+        [
+          attribute.attribute("action", "/todo/sort"),
+          attribute.attribute("method", "post"),
+          attribute.attribute("class", "etodo-sort-form flex-shrink-0 ms-auto"),
+        ],
+        [
+          hidden("csrf", data.csrf),
+          hidden("list", data.selected_list),
+          hidden("show_all", case data.show_all {
+            True -> "true"
+            False -> "false"
+          }),
+          html.button(
+            [
+              attribute.attribute("type", "submit"),
+              attribute.attribute("class", "btn btn-outline-secondary btn-sm"),
+              attribute.title("Sort this list alphabetically"),
+            ],
+            [html.text("Sort A–Z")],
+          ),
+        ],
+      )
   }
 }
 

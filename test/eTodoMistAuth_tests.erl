@@ -43,7 +43,14 @@ todo_list_order_test() ->
                 ?assertEqual({ok, nil},
                              eTodoMistAuth:move_task(
                                Token, <<"test-csrf">>, <<"alpha">>,
-                               <<"77">>, <<>>))
+                               <<"77">>, <<>>)),
+                ?assertEqual({error, invalid_csrf},
+                             eTodoMistAuth:sort_tasks(
+                               Token, <<"wrong-csrf">>, <<"Beta">>)),
+                %% The fixture only accepts the expected alphabetical order.
+                ?assertEqual({ok, nil},
+                             eTodoMistAuth:sort_tasks(
+                               Token, <<"test-csrf">>, <<"Beta">>))
             after
                 application:unset_env(eTodo, user)
             end
@@ -85,6 +92,20 @@ database_fixture() ->
             database_fixture();
         {'$gen_call', From, {moveTo, "test-user", _Parent, 77, undefined}} ->
             gen_server:reply(From, {atomic, ok}),
+            database_fixture();
+        {'$gen_call', From, {getETodos, "test-user", "Beta", [],
+                             "", undefined}} ->
+            Titles = ["Örn", "apple", undefined, "Zebra", "Ål", "äpple",
+                      <<"Banan">>],
+            gen_server:reply(From, [#etodo{uidDB = Uid, description = Title}
+                                    || {Uid, Title} <-
+                                           lists:zip(lists:seq(1, 7), Titles)]),
+            database_fixture();
+        {'$gen_call', From, {setTodoOrder, "test-user", "Beta", Order}} ->
+            gen_server:reply(From, case Order of
+                                       [3, 2, 7, 4, 5, 6, 1] -> {atomic, ok};
+                                       _ -> {aborted, {unexpected, Order}}
+                                   end),
             database_fixture();
         {'$gen_call', From, {getETodos, "test-user", _List, _Filter,
                              _Search, _Cfg}} ->

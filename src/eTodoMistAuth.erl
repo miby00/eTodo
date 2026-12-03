@@ -5,7 +5,7 @@
 -export([start_link/0, login/2, external_login/1, session_user/1, logout/1, todo_data/3,
          todo_data/4, task_list/3,
          set_done/4, create_list/3, delete_list/3, update_task/12, set_reminder/8, delete_task/3, create_task/11, settings_data/1,
-         move_task/5, save_settings/6, status_form/1, set_status/4, set_team_pomodoro/3,
+         move_task/5, sort_tasks/3, save_settings/6, status_form/1, set_status/4, set_team_pomodoro/3,
          send_message/4]).
 -export([with_vault_session/3, is_owner/1, create_task/12, update_task/13]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2,
@@ -630,6 +630,53 @@ parse_before_uid(<<>>) ->
     {ok, undefined};
 parse_before_uid(BeforeBin) ->
     parse_uid(BeforeBin).
+
+sort_tasks(Token, Csrf, List0) ->
+    vault_context(Token, fun() ->
+        case gen_server:call(?MODULE, {authorize_write, Token, Csrf}) of
+            {ok, UserName} ->
+                sort_tasks(unicode:characters_to_list(UserName),
+                           to_list(List0));
+            {error, _} = Error ->
+                Error
+        end
+    end).
+
+%% Saves the list's manual order sorted alphabetically by description.
+sort_tasks(UserName, ListName) ->
+    #userCfg{lists = Lists} = eTodoDB:readUserCfg(UserName),
+    case can_reorder(UserName, ListName, web_settings(UserName)) andalso
+         lists:member(ListName, default_list(Lists)) andalso
+         eTodoDB:vaultUnlocked(UserName, ListName) of
+        true ->
+            Todos = eTodoDB:getETodos(UserName, ListName, [], "", undefined),
+            Order = [Uid || {_, Uid} <- lists:sort(
+                                          [{sort_key(Todo#etodo.description),
+                                            Todo#etodo.uidDB}
+                                           || Todo <- Todos])],
+            case eTodoDB:setTodoOrder(UserName, eTodoUtils:tryInt(ListName),
+                                      Order) of
+                {atomic, ok} ->
+                    notify_task_list_reordered(ListName),
+                    {ok, nil};
+                _ -> {error, reorder_failed}
+            end;
+        false ->
+            {error, forbidden}
+    end.
+
+%% Case-insensitive, with the Swedish letters å, ä and ö after z.
+sort_key(Description) ->
+    Text = unicode:characters_to_nfc_list(
+             string:casefold(to_list(Description))),
+    [swedish_letter(Char) || Char <- string:trim(Text)].
+
+swedish_letter($å) -> ${;
+swedish_letter($ä) -> $|;
+swedish_letter($æ) -> $|;
+swedish_letter($ö) -> $};
+swedish_letter($ø) -> $};
+swedish_letter(Char) -> Char.
 
 notify_task_list_reordered(ListName) ->
     case {application:get_env(eTodo, mode), whereis(eTodo)} of
