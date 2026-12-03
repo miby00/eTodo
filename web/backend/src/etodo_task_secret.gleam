@@ -1,3 +1,4 @@
+import etodo_secret_field
 import gleam/list
 import gleam/string
 import lustre/attribute
@@ -46,25 +47,18 @@ fn sample_password(
 }
 
 pub fn password_field(value: String) -> String {
-  html.div([attribute.class("input-group")], [
-    html.input([
-      attribute.class("form-control"),
-      attribute.id("task-secret"),
-      attribute.type_("password"),
-      attribute.name("secret"),
-      attribute.attribute("autocomplete", "off"),
-      attribute.attribute("maxlength", "4096"),
-      attribute.value(value),
+  element.fragment([
+    html.div([attribute.id("task-secret-field")], [
+      etodo_secret_field.view(value),
     ]),
-    html.button(
+    html.script(
       [
-        attribute.type_("submit"),
-        attribute.class("btn btn-outline-secondary"),
-        attribute.attribute("form", "task-secret-generator"),
-        attribute.attribute("aria-label", "Generate password"),
-        attribute.title("Generate password"),
+        attribute.type_("module"),
+        attribute.src(
+          "/assets/gleam/etodo_secret_field/etodo_secret_field_init.mjs",
+        ),
       ],
-      [html.text("\u{2699}")],
+      "",
     ),
   ])
   |> element.to_string

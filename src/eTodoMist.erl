@@ -8,6 +8,7 @@
 -export([read_bootstrap_stylesheet/0]).
 -export([read_etodo_stylesheet/0]).
 -export([read_etodo_script/0]).
+-export([read_gleam_script/1]).
 -export([read_etodo_logo/0, read_etodo_icon/1]).
 -export([read_linked_file/2]).
 -export([status_json/1, status_share_key/0, public_status_json/1]).
@@ -111,6 +112,19 @@ read_etodo_stylesheet() ->
 read_etodo_script() ->
     read_asset(filename:join(
                  [code:priv_dir(eTodo), "www", "priv", "js", "etodo.js"])).
+
+read_gleam_script(Path) ->
+    Parts = binary:split(Path, <<"/">>, [global]),
+    case lists:all(fun valid_file_name/1, Parts) andalso
+         filename:extension(Path) =:= <<".mjs">> of
+        true ->
+            read_asset(filename:join(
+                         [code:priv_dir(eTodo), "www", "priv", "gleam",
+                          unicode:characters_to_list(Path)]));
+        false ->
+            logger:warning("Invalid Mist Gleam script path: ~p", [Path]),
+            {error, <<"Invalid script path">>}
+    end.
 
 read_etodo_icon(File) ->
     read_asset(filename:join(

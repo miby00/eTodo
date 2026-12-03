@@ -1,0 +1,9 @@
+name = "etodo_secret_field"
+version = "0.1.0"
+target = "javascript"
+description = "Lustre task-secret field for eTodo"
+licences = ["MIT"]
+
+[dependencies]
+gleam_stdlib = ">= 0.60.0 and < 2.0.0"
+lustre = ">= 5.7.1 and < 6.0.0"

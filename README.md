@@ -36,6 +36,7 @@ in the section navigation (the padlock on phones). Choose **Tasks** in the
 same navigation to return. The normal web login alone does not unlock a list.
 Following **Unlock list** from a locked list focuses its **Secret password**
 field; after unlocking or saving a task secret, **Open tasks / add task** receives focus.
+Opening an unlocked protected list's task view focuses **Filter todos** for quick lookup.
 
 Protection converts existing tasks and all their subtasks in one transaction.
 New tasks and subtasks created in that list are encrypted automatically.
@@ -51,7 +52,8 @@ description and secret. The secret is masked by default, with reveal and copy
 controls. The cog beside the web editor's secret field generates a 15-character
 password with uppercase and lowercase letters, digits, and keyboard symbols.
 Look-alike characters such as `0` and `O` or `1`, `I` and `l` are left out.
-It replaces the field value; select **Save secret** to keep it.
+The cog is disabled while the field contains a password. Clear the field to
+enable generation immediately, then select **Save secret** to keep the new password.
 In the web task view, an unlocked list shows its remaining unlock time
 and keeps the quick-add field. Type a description and press Enter to add a task,
 then use its key icon to add a secret without reopening the protected list.
@@ -124,6 +126,14 @@ Run the storage and HTTPS workflow regression tests with
 To include the desktop secret-editor checks, use
 `ETODO_GUI_TESTS=1 xvfb-run -a rebar3 eunit --module=eTodoVault_tests`
 on Linux with Xvfb installed.
+
+For interactive web checks, run `make gleam-backend` followed by
+`rebar3 ct --dir test --suite etodo_browser_SUITE`. This reuses rmCMG's test-only
+browser helpers to run headless Firefox over Marionette, with a loopback-only
+test server and external browser requests blocked. Set `ETODO_TEST_BROWSER=chrome`
+to select Chrome/Chromium over CDP. The suite is explicitly skipped if the
+selected browser is unavailable. It checks that clearing a secret immediately
+enables generation and entering any value disables it again.
 
 ## Installation
 
@@ -210,6 +220,10 @@ The Mist/Lustre backend is a separate Gleam project in `web/backend`. `make rele
 builds it for the Erlang target and lets relx resolve its OTP applications from
 the Gleam build output. Mist and its transitive Gleam dependencies are resolved
 by Gleam and pinned in `web/backend/manifest.toml`.
+The task-secret field is an interactive Lustre component in `web/frontend`, with
+dependencies pinned in its own manifest. `make gleam-backend` also builds its
+JavaScript modules and copies them into the release's web assets; no Node.js
+is required.
 
 The new web interface is opt-in and binds to `127.0.0.1` on port `9003` by
 default. It serves HTTPS only. To enable it, add the following entries to the

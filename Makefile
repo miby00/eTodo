@@ -1,6 +1,11 @@
-.PHONY: release gleam-backend test
+.PHONY: release gleam-backend gleam-frontend test
 
-gleam-backend:
+gleam-frontend:
+	cd web/frontend && gleam build --target javascript
+	mkdir -p priv/www/priv/gleam
+	cp -R web/frontend/build/dev/javascript/. priv/www/priv/gleam/
+
+gleam-backend: gleam-frontend
 	cd web/backend && gleam build --target erlang
 
 release: gleam-backend

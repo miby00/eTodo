@@ -386,6 +386,9 @@ fn read_etodo_stylesheet() -> Result(BitArray, String)
 @external(erlang, "eTodoMist", "read_etodo_script")
 fn read_etodo_script() -> Result(BitArray, String)
 
+@external(erlang, "eTodoMist", "read_gleam_script")
+fn read_gleam_script(path: String) -> Result(BitArray, String)
+
 @external(erlang, "eTodoMist", "read_etodo_logo")
 fn read_etodo_logo() -> Result(BitArray, String)
 
@@ -434,6 +437,8 @@ pub fn start(port: Int, host: String, certfile: String, keyfile: String) {
         Get, ["assets", "etodo.css"] ->
           stylesheet_response(read_etodo_stylesheet())
         Get, ["assets", "etodo.js"] -> script_response(read_etodo_script())
+        Get, ["assets", "gleam", ..path] ->
+          script_response(read_gleam_script(string.join(path, "/")))
         Get, ["assets", "etodo-logo.png"] -> logo_response(read_etodo_logo())
         Get, ["assets", "icon-192.png"] ->
           logo_response(read_etodo_icon("etodoIcon192.png"))
@@ -2884,6 +2889,7 @@ fn authenticated_page(
                   attribute.attribute("placeholder", "Filter todos"),
                   attribute.attribute("aria-label", "Filter todos"),
                   attribute.attribute("autocomplete", "off"),
+                  attribute.autofocus(data.vault_remaining > 0 && !focus_new),
                   attribute.value(data.search),
                 ]),
               ]),
