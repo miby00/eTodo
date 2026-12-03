@@ -1,5 +1,7 @@
 _build/
 /web/backend/build/
+/web/frontend/build/
+/priv/www/priv/gleam/
 /pwd.txt
 priv/ePlugins/plugin_debug.beam
 priv/ePlugins/plugin_httplink.beam
